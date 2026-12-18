@@ -1,7 +1,7 @@
 //
 // Dirt Pad Demo — Minecraft-alpha-era scope, modern rendering:
-// a flat dirt pad the size of a football field with one smooth hill in the
-// middle, rendered as a single interpolated heightfield mesh (Vulkan).
+// a procedural dirt world with one smooth hill in the middle, rendered as a
+// chunked, per-chunk-LOD heightfield mesh grid (Vulkan).
 //
 // Scope on purpose: no player entity, no inventory — the terrain itself:
 // seed-driven generation, biome/material placement, mesh, shader, camera.
@@ -22,7 +22,7 @@
 #include "terrain/material.h"
 #include "terrain/splatmap.h"
 #include "terrain/terrain_config.h"
-#include "terrain/terrain_mesh.h"
+#include "terrain/chunked_terrain.h"
 
 int main() {
     try {
@@ -30,12 +30,12 @@ int main() {
 
         demo::PlatformWindow window(cfg);
         demo::HeightField    heightfield(cfg);
-        demo::TerrainMesh    mesh;
-        mesh.build(heightfield, cfg);
         demo::SplatMap       splat;
-        splat.build(heightfield, cfg, mesh.nx(), mesh.nz(), mesh.x0(), mesh.z0(),
-                    mesh.spacing());
-        mesh.applyAlbedo(splat);
+        splat.build(heightfield, cfg,
+                    static_cast<int>(std::lround(cfg.padLengthM / cfg.gridSpacingM)) + 1,
+                    static_cast<int>(std::lround(cfg.padWidthM  / cfg.gridSpacingM)) + 1,
+                    -cfg.padLengthM * 0.5f, -cfg.padWidthM * 0.5f, cfg.gridSpacingM);
+        demo::ChunkedTerrain chunks;
         demo::Camera         camera(cfg, heightfield);
         if (const char* pose = std::getenv("DEMO_CAM")) {
             // "x z yawDeg pitchDeg [alt]": eye at terrain + alt (default 35)
@@ -50,8 +50,12 @@ int main() {
 
         std::printf("pad          : %.0f x %.0f m\n", cfg.padLengthM, cfg.padWidthM);
         std::printf("grid spacing : %.2f m\n", cfg.gridSpacingM);
-        std::printf("mesh         : %zu vertices, %zu triangles (incl. skirt)\n",
-                    mesh.vertices().size(), mesh.indices().size() / 3);
+        std::printf("chunking     : %.0f m chunks (%d x %d), LOD spacing %.2f m x2^k at %.0f/%.0f/%.0f m, unload %.0f m\n",
+                    cfg.chunkSizeM,
+                    static_cast<int>(std::ceil(cfg.padLengthM / cfg.chunkSizeM)),
+                    static_cast<int>(std::ceil(cfg.padWidthM  / cfg.chunkSizeM)),
+                    cfg.gridSpacingM, cfg.lodDistanceM[0], cfg.lodDistanceM[1],
+                    cfg.lodDistanceM[2], cfg.streamUnloadDistM);
         {
             const auto& dom = splat.dominant();
             const double total = static_cast<double>(dom.size());
@@ -67,8 +71,10 @@ int main() {
         }
         std::printf("controls     : W A S D move | mouse look | Space/Ctrl up-down | "
                     "F walk/fly | click to grab mouse | Esc release\n");
-        vulkan.init(window, cfg, mesh);
+        vulkan.init(window, cfg);
 
+        const bool demoStats = std::getenv("DEMO_STATS") != nullptr;
+        int    frameNo = 0;
         double lastTime = glfwGetTime();
         while (!window.shouldClose()) {
             window.pollEvents();
@@ -87,7 +93,22 @@ int main() {
             window.getFramebufferSize(w, h);
             const float aspect = (w > 0 && h > 0) ? static_cast<float>(w) / static_cast<float>(h) : 16.0f / 9.0f;
 
-            scene.viewProj  = camera.viewProjection(aspect);
+            const glm::mat4 pj = camera.projectionMatrix(aspect);
+            const glm::mat4 vp = camera.viewProjection(aspect);
+            chunks.update(heightfield, splat, cfg, camera.position(), vp,
+                          pj[0][0], pj[1][1]);
+            vulkan.syncChunks(chunks.drawList(), chunks.released());
+
+            if (demoStats && (++frameNo % 120) == 0) {
+                const auto& st = chunks.stats();
+                std::printf("stats[%5d]  : chunks %d built %d vis %d culled %d | "
+                            "lod 0/1/2/3 = %d/%d/%d/%d | drawn %zu verts %zu idx\n",
+                            frameNo, st.chunks, st.built, st.visible, st.culled,
+                            st.lodCount[0], st.lodCount[1], st.lodCount[2],
+                            st.lodCount[3], st.drawnVertices, st.drawnIndices);
+            }
+
+            scene.viewProj  = vp;
             scene.cameraPos = glm::vec4(camera.position(), 0.0f);
             scene.sunDir    = glm::vec4(cfg.sunDir, 0.0f);
             scene.sunColor  = glm::vec4(cfg.sunColor, 1.0f);

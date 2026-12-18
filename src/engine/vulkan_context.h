@@ -21,7 +21,7 @@
 namespace demo {
 
 class PlatformWindow;
-class TerrainMesh;
+struct ChunkGpuRef;
 struct TerrainConfig;
 struct SceneUBO;
 
@@ -33,14 +33,34 @@ public:
     VulkanContext(const VulkanContext&) = delete;
     VulkanContext& operator=(const VulkanContext&) = delete;
 
-    // Create instance/device/swapchain/pipeline and upload the mesh.
-    void init(PlatformWindow& window, const TerrainConfig& cfg, const TerrainMesh& mesh);
+    // Create instance/device/swapchain/pipeline.
+    void init(PlatformWindow& window, const TerrainConfig& cfg);
+
+    // Per-frame chunk sync: create/re-upload GPU buffers for chunks in `refs`
+    // (keyed by id, re-uploaded when `revision` changes) and free buffers of
+    // evicted ids two frames later so in-flight draws stay safe.
+    void syncChunks(const std::vector<ChunkGpuRef>& refs,
+                    const std::vector<uint32_t>& releasedIds);
 
     // Acquire -> record -> submit -> present. Handles window resizes.
     void drawFrame(const SceneUBO& scene);
 
 private:
     static constexpr uint32_t kFramesInFlight = 2;
+
+    // --- terrain geometry: one GPU buffer pair per chunk, created lazily ---
+    struct GpuChunk {
+        vk::Buffer       vtx = VK_NULL_HANDLE;
+        vk::DeviceMemory vtxMem{};
+        void*            vtxMapped = nullptr;
+        vk::Buffer       idx = VK_NULL_HANDLE;
+        vk::DeviceMemory idxMem{};
+        void*            idxMapped = nullptr;
+        uint32_t         indexCount = 0;
+        uint32_t         revision   = 0;  // last CPU revision uploaded
+    };
+    struct PendingChunk { GpuChunk g; uint64_t dueFrame = 0; };
+    struct DrawItem { vk::Buffer vtx, idx; uint32_t indexCount = 0; };
 
     // --- setup phases ---
     void createInstanceAndSurface(PlatformWindow& window);
@@ -60,10 +80,10 @@ private:
     void createPipeline();
     void createCommandResources();
     void createSyncObjects();
-    void createMeshBuffers(const TerrainMesh& mesh);
     void createFramebuffers();
     void recreateSwapChain(uint32_t width, uint32_t height);
     void recordCommandBuffer(uint32_t imageIndex, const glm::vec3& clearSrgb);
+    void freeChunkGpu(GpuChunk& g);
 
     // --- helpers ---
     vk::Buffer createMappedBuffer(size_t size, vk::BufferUsageFlagBits usage,
@@ -128,15 +148,10 @@ private:
     uint32_t                       currentFrame_ = 0;
     vk::PipelineStageFlags         waitStage_ = vk::PipelineStageFlagBits::eColorAttachmentOutput;
 
-    // --- terrain geometry ---
-    vk::Buffer       vertexBuffer_{VK_NULL_HANDLE};
-    vk::DeviceMemory vertexMemory_{VK_NULL_HANDLE};
-    void*            vertexMapped_ = nullptr;
-    vk::Buffer       indexBuffer_{VK_NULL_HANDLE};
-    vk::DeviceMemory indexMemory_{VK_NULL_HANDLE};
-    void*            indexMapped_ = nullptr;
-    uint32_t         vertexCount_ = 0;
-    uint32_t         indexCount_  = 0;
+    std::vector<GpuChunk>        gpuChunks_;   // indexed by chunk id
+    std::vector<PendingChunk>    pendingChunks_;  // freed >= 2 frames later
+    std::vector<DrawItem>        drawList_;
+    uint64_t                     chunkFrame_ = 0;
 };
 
 } // namespace demo

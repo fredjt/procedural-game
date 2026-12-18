@@ -12,6 +12,7 @@
 //
 
 #include <glm/glm.hpp>
+#include <vector>
 
 namespace demo {
 
@@ -105,6 +106,16 @@ struct TerrainConfig {
     // see the cut edge from outside — it reads as a dirt pad in the void.
     float skirtDepthM    = 25.0f;
     float skirtDarkening = 0.55f;   // multiplier on skirt vertex color
+
+    // ---- Chunking & LOD (replaces the old single mega-mesh) -------------
+    // The world is cut into chunkSizeM squares; each chunk meshes itself at
+    // gridSpacingM << lod and is drawn only when inside the frustum.
+    // lodDistanceM[k] = distance beyond which chunk rings no closer than k+1
+    // are not needed (ring k uses spacing gridSpacingM << k).
+    float chunkSizeM = 32.0f;
+    std::vector<float> lodDistanceM = {40.0f, 90.0f, 180.0f};
+    float chunkSkirtM      = 2.5f;   // LOD-seam skirt depth (m)
+    float streamUnloadDistM = 512.0f; // evict chunks beyond this distance
 
     // ---- Sky / light / fog --------------------------------------------------
     glm::vec3 skyColor   = {0.42f, 0.58f, 0.85f};               // also the fog color

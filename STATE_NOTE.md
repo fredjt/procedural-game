@@ -7,8 +7,8 @@
   (the old gho_ tokens in /home/fredt/.git-credentials are DEAD — do not use them).
 - Goal: Minecraft-alpha-style demo grown into a smooth-interpolated procedural game.
   Composition + procedural generation (design doc Approach A: fBm + domain warp,
-  seed-driven) + biome/material placement are done; next up is sculpt/delta layers
-  and chunking/LOD when the world outgrows one mesh.
+  seed-driven) + biome/material placement + chunking/LOD streaming are done;
+  next up is the sculpt/delta layer (player-made terrain edits).
 - System: Linux From Scratch r12.3, NVIDIA RTX 4070 (driver 620.85.02), X11 DISPLAY=:0.0,
   XAUTHORITY=/home/fredt/.Xauthority. Vulkan headers 1.4.363, libvulkan.so.1.4.365,
   Vulkan-Hpp modular (vulkan.hpp + handles/structs/funcs/enums/raii), GLFW 3.5.1, GLM, glslc.
@@ -151,21 +151,50 @@
 - No xdotool and no apt in this container, so headless camera moves go through the DEMO_CAM
   env hook, not XTest synthetic input.
 
+## CHUNKING & LOD: ✅ DONE (2026-12-18)
+- `terrain_mesh.*` renamed to `chunked_terrain.*`; the single mega-mesh is gone.
+  The 240x160 pad is an 8x5 grid of 32 m chunks; each chunk samples the analytic
+  HeightField at gridSpacingM << lod (0.5 / 1 / 2 / 4 m) with LOD rings at
+  40 / 90 / 180 m and a hysteresis band so borders don't flip-flop.
+- Stitching: same-LOD neighbours sample the border identically (no crack exists);
+  where a neighbour is coarser the chunk grows a 2.5 m downward skirt over its
+  border edge (thin shaded line, never a see-through slit). World-border chunks
+  keep the deep 25 m pad skirt so the finite world still reads as a slab.
+- Streaming: chunks build lazily when relevant (frustum with 1.25 margin, or
+  inside the pre-build ring), evict beyond 512 m. Vulkan side keeps one buffer
+  pair per chunk, re-uploads on `revision` change, and frees retired buffers
+  only two frames later so in-flight draws stay safe.
+- Measured: aerial view draws 18,311 verts / 102,144 idx vs 157,601 / 310,400 for
+  the old mega-mesh (-88%); ground-level view 9,349 / 51,456. ~33 of 40 chunks
+  frustum-culled in the aerial view.
+- Verified: zoomed aerial shows no cracks/z-fighting at LOD borders; world-edge
+  skirt intact at ground level; three consecutive runs byte-identical screenshots
+  (determinism preserved). Env hook `DEMO_STATS=1` prints streaming stats every
+  120 frames (chunks/built/vis/culled, LOD histogram, drawn verts/idx).
+- Splat albedo is still CPU vertex color baked per chunk build, exactly as before;
+  splat *textures* remain future work and now have a natural home (per-chunk UVs).
+
 ## DEBUG LEFT IN CODE (remove later):
 - vulkan_context.cpp createInstanceAndSurface: printf of instance extensions.
 - vulkan_context.cpp glfwCreateWindowSurface: glfwGetError message (keep — good error handling).
 - Camera::debugSetPose + main.cpp env hook DEMO_CAM="x z yawDeg pitchDeg [alt]": places the
   eye for headless screenshot verification (aerial biome checks). Small and harmless, but
   it is a test hook — remove or gate it if it ever conflicts with real input work.
+- main.cpp DEMO_STATS=1 printf of ChunkedTerrain stats every 120 frames (same story:
+  verification hook, remove or gate before real input work).
 
 ## NEXT STEPS
 1. Remove the debug printf of instance extensions.
-2. Sculpt/delta layer (player-made terrain edits) on top of the generated ground.
-3. Chunking/streaming when the world outgrows one pad (re-test splat textures there;
-   see DRIVER QUIRK above).
+2. Sculpt/delta layer (player-made terrain edits) on top of the generated ground;
+   chunk `revision` + deferred GPU free make this a clean fit (bump revisions,
+   no other plumbing changes).
+3. Splat textures per chunk (re-test the DRIVER QUIRK above with chunk-sized uploads).
 4. Shell gotchas when verifying: keep the whole Xvfb session inside one command (it dies
    with the shell otherwise), and never end a `sed && cmake && ...` chain with `&` (the
-   whole chain backgrounds and the demo races the rebuild) — use `;` to isolate.
-   Stale demo instances pin VRAM (ErrorOutOfDeviceMemory on the next run): start with
-   `pkill -x dirt_pad_demo`. The demo's stdout is fully buffered when redirected, so
-   startup printfs only appear after exit or via `stdbuf -oL`.
+   whole chain backgrounds and the demo races the rebuild) — use `;` to isolate. Same
+   trap costs the app PID: `cd dir && ./app & log &` sets $! to the SUBSHELL, so
+   `kill $!` orphans the real app and its window poisons later captures — put the
+   launch on its own `;`-separated statement. Stale demo instances pin VRAM
+   (ErrorOutOfDeviceMemory on the next run): start with `pkill -x dirt_pad_demo`.
+   The demo's stdout is fully buffered when redirected, so startup printfs only
+   appear after exit or via `stdbuf -oL`.

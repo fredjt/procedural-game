@@ -2,7 +2,7 @@
 
 A deliberately tiny, *Minecraft-alpha-era*-scoped demo with modern rendering:
 a 240 x 160 m procedural world with one smooth hill in the middle, rendered
-with **Vulkan** as a single interpolated heightfield mesh.
+with **Vulkan** as a grid of chunked, per-chunk-LOD heightfield meshes.
 
 The focus is the terrain's **physical makeup / geometry** (generation,
 composition, smoothing, shading) so it can be tweaked quickly. Ground is
@@ -45,12 +45,14 @@ exactly like a Minecraft spectator. Fly mode is for inspecting the mesh.
 |------|------|
 | `src/terrain/terrain_config.h`   | All knobs: pad size, grid resolution, hill, noise, colors, lighting, camera |
 | `src/terrain/heightfield.*`      | `Heightfield` — the composited elevation function: base dirt plane + smooth hill + smooth noise, all analytically differentiable |
-| `src/terrain/terrain_mesh.*`     | Grid mesh builder: interpolated vertices, analytic normals, vertex-color "dirt variation", plus a watertight skirt so the pad edges never show gaps |
+| `src/terrain/chunked_terrain.*`  | Chunked mesh builder: the pad cut into 32 m chunks, each sampling the analytic heightfield at its own LOD (0.5-4 m spacing) with hysteresis, lazy builds, eviction, frustum culling, crack-free LOD skirts and a watertight world-edge skirt |
 | `shaders/terrain.vert/.frag`     | Directional sun + hemisphere ambient + slope-based shading, linear-space lighting, gamma-encoded output, exponential-squared height fog into the sky color |
 
-Everything is one big indexed draw call (~310k triangles at default settings —
-trivial for a discrete GPU). Chunking/streaming/LOD is the next step (see
-roadmap below).
+The world is a grid of 32 m chunks (8 x 5). Every frame picks a LOD per chunk
+by distance (with hysteresis so borders don't flip-flop), builds new chunks
+lazily, evicts far ones, frustum-culls, and re-uploads only changed chunks to
+the GPU. A typical ground-level view draws ~9k vertices instead of the ~158k
+of the single mega-mesh this replaces; see the roadmap below.
 
 ### Tweaking
 
@@ -95,8 +97,9 @@ The mesh is regenerated on every run, so iteration is instant.
 
 1. This demo: static composited pad + hill, walk/fly camera. **done**
 2. Terrain generation: value/simplex noise layers -> `Heightfield` sources.
-3. Chunked meshing + LOD (CDLOD/clipmap style) + streaming, replacing the
-   single mega-mesh.
+3. Chunked meshing + LOD + streaming, replacing the single mega-mesh.
+   **done** — per-chunk LOD rings (40/90/180 m), skirt-stitched seams,
+   lazy GPU upload + deferred free, frustum culling.
 4. Surface composition beyond dirt: **done for blending** — slope + moisture
    biome rules (rock/sand/grass/dirt) with smooth albedo transitions;
    splat *textures* are still future.

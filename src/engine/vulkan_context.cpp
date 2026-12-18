@@ -11,8 +11,8 @@
 
 #include "engine/platform_window.h"
 #include "engine/scene.h"
+#include "terrain/chunked_terrain.h"
 #include "terrain/terrain_config.h"
-#include "terrain/terrain_mesh.h"
 
 // Embedded SPIR-V (generated at build time by cmake/spv_to_header.cmake).
 #include "terrain_frag_spv.h"
@@ -32,7 +32,6 @@ void checkResult(T result, const char* what) {
 
 bool isNull(vk::SwapchainKHR h)   { return static_cast<VkSwapchainKHR>(h) == VK_NULL_HANDLE; }
 bool isNull(vk::ImageView h)      { return static_cast<VkImageView>(h) == VK_NULL_HANDLE; }
-bool isNull(vk::Framebuffer h)    { return static_cast<VkFramebuffer>(h) == VK_NULL_HANDLE; }
 bool isNull(vk::Image h)          { return static_cast<VkImage>(h) == VK_NULL_HANDLE; }
 bool isNull(vk::Buffer h)         { return static_cast<VkBuffer>(h) == VK_NULL_HANDLE; }
 bool isNull(vk::DeviceMemory h)   { return static_cast<VkDeviceMemory>(h) == VK_NULL_HANDLE; }
@@ -75,10 +74,10 @@ VulkanContext::~VulkanContext() {
         if (!isNull(uboBuffers_[i])) device_.destroyBuffer(uboBuffers_[i]);
         unmapFree(uboMemories_[i], uboMapped_[i]);
     }
-    if (!isNull(vertexBuffer_)) device_.destroyBuffer(vertexBuffer_);
-    unmapFree(vertexMemory_, vertexMapped_);
-    if (!isNull(indexBuffer_)) device_.destroyBuffer(indexBuffer_);
-    unmapFree(indexMemory_, indexMapped_);
+    for (PendingChunk& p : pendingChunks_) freeChunkGpu(p.g);
+    pendingChunks_.clear();
+    for (GpuChunk& g : gpuChunks_) freeChunkGpu(g);
+    gpuChunks_.clear();
 
     if (!isNull(renderPass_))     { device_.destroyRenderPass(renderPass_); renderPass_ = vk::RenderPass(VK_NULL_HANDLE); }
     if (!isNull(pipelineLayout_)) { device_.destroyPipelineLayout(pipelineLayout_); pipelineLayout_ = vk::PipelineLayout(VK_NULL_HANDLE); }
@@ -100,7 +99,7 @@ VulkanContext::~VulkanContext() {
 // init / frame
 // ---------------------------------------------------------------------------
 
-void VulkanContext::init(PlatformWindow& window, const TerrainConfig& cfg, const TerrainMesh& mesh) {
+void VulkanContext::init(PlatformWindow& window, const TerrainConfig& cfg) {
     window_ = &window;
     cfg_    = &cfg;
 
@@ -140,7 +139,6 @@ void VulkanContext::init(PlatformWindow& window, const TerrainConfig& cfg, const
     createPipeline();
     createCommandResources();
     createSyncObjects();
-    createMeshBuffers(mesh);
     createFramebuffers();
 }
 
@@ -755,16 +753,65 @@ void VulkanContext::createSyncObjects() {
     }
 }
 
-void VulkanContext::createMeshBuffers(const TerrainMesh& mesh) {
-    const size_t vbytes = mesh.vertices().size() * sizeof(MeshVertex);
-    vertexBuffer_ = createMappedBuffer(vbytes, vk::BufferUsageFlagBits::eVertexBuffer,
-                                       mesh.vertices().data(), vertexMemory_, vertexMapped_);
-    vertexCount_ = static_cast<uint32_t>(mesh.vertices().size());
+// ---------------------------------------------------------------------------
+// Chunk GPU sync
+// ---------------------------------------------------------------------------
+void VulkanContext::freeChunkGpu(GpuChunk& g) {
+    if (!isNull(g.vtx)) device_.destroyBuffer(g.vtx);
+    if (g.vtxMapped) device_.unmapMemory(g.vtxMem);
+    if (!isNull(g.vtxMem)) device_.freeMemory(g.vtxMem);
+    if (!isNull(g.idx)) device_.destroyBuffer(g.idx);
+    if (g.idxMapped) device_.unmapMemory(g.idxMem);
+    if (!isNull(g.idxMem)) device_.freeMemory(g.idxMem);
+    g = GpuChunk{};
+}
 
-    const size_t ibytes = mesh.indices().size() * sizeof(uint32_t);
-    indexBuffer_ = createMappedBuffer(ibytes, vk::BufferUsageFlagBits::eIndexBuffer,
-                                      mesh.indices().data(), indexMemory_, indexMapped_);
-    indexCount_ = static_cast<uint32_t>(mesh.indices().size());
+void VulkanContext::syncChunks(const std::vector<ChunkGpuRef>& refs,
+                               const std::vector<uint32_t>& releasedIds) {
+    ++chunkFrame_;
+
+    // Free pending chunks whose in-flight window has passed.
+    for (size_t i = 0; i < pendingChunks_.size();) {
+        if (pendingChunks_[i].dueFrame <= chunkFrame_) {
+            freeChunkGpu(pendingChunks_[i].g);
+            pendingChunks_.erase(pendingChunks_.begin() + static_cast<long>(i));
+        } else {
+            ++i;
+        }
+    }
+
+    // Evicted chunks: hand their buffers to the pending list (2 frames out).
+    for (const uint32_t id : releasedIds) {
+        if (id < gpuChunks_.size() && !isNull(gpuChunks_[id].vtx)) {
+            pendingChunks_.push_back({gpuChunks_[id], chunkFrame_ + 2});
+            gpuChunks_[id] = GpuChunk{};
+        }
+    }
+
+    drawList_.clear();
+    drawList_.reserve(refs.size());
+    for (const ChunkGpuRef& ref : refs) {
+        if (ref.id >= gpuChunks_.size()) gpuChunks_.resize(ref.id + 1);
+        GpuChunk& g = gpuChunks_[ref.id];
+
+        if (isNull(g.vtx) || g.revision != ref.revision) {
+            if (!isNull(g.vtx)) {
+                // Old buffers may still be referenced by in-flight frames:
+                // retire them two frames from now, then build the new ones.
+                pendingChunks_.push_back({g, chunkFrame_ + 2});
+                g = GpuChunk{};
+            }
+            const size_t vbytes = ref.vertices->size() * sizeof(MeshVertex);
+            g.vtx = createMappedBuffer(vbytes, vk::BufferUsageFlagBits::eVertexBuffer,
+                                       ref.vertices->data(), g.vtxMem, g.vtxMapped);
+            const size_t ibytes = ref.indices->size() * sizeof(uint32_t);
+            g.idx = createMappedBuffer(ibytes, vk::BufferUsageFlagBits::eIndexBuffer,
+                                       ref.indices->data(), g.idxMem, g.idxMapped);
+            g.indexCount = static_cast<uint32_t>(ref.indices->size());
+            g.revision   = ref.revision;
+        }
+        drawList_.push_back(DrawItem{g.vtx, g.idx, g.indexCount});
+    }
 }
 
 void VulkanContext::createFramebuffers() {
@@ -863,10 +910,13 @@ void VulkanContext::recordCommandBuffer(uint32_t imageIndex, const glm::vec3& cl
     cb.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline_);
     cb.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout_, 0, 1,
                           &descriptorSets_[currentFrame_], 0, nullptr);
+    // One draw call per visible chunk (frustum-culled, per-chunk LOD).
     const vk::DeviceSize offsets[1] = {0};
-    cb.bindVertexBuffers(0, 1, &vertexBuffer_, offsets);
-    cb.bindIndexBuffer(indexBuffer_, 0, vk::IndexType::eUint32);
-    cb.drawIndexed(indexCount_, 1, 0, 0, 0);
+    for (const DrawItem& d : drawList_) {
+        cb.bindVertexBuffers(0, 1, &d.vtx, offsets);
+        cb.bindIndexBuffer(d.idx, 0, vk::IndexType::eUint32);
+        cb.drawIndexed(d.indexCount, 1, 0, 0, 0);
+    }
     cb.endRenderPass();
 
     // MSAA resolve: the render pass wrote a multisampled color attachment;
