@@ -27,6 +27,10 @@ public:
 
     const glm::vec3& position() const { return position_; }
 
+    // Debug/verification hook: place the eye directly (headless screenshots,
+    // see STATE_NOTE). yaw/pitch in radians; pitch clamped like mouse look.
+    void debugSetPose(glm::vec3 pos, float yawRad, float pitchRad);
+
 private:
     const TerrainConfig& cfg_;
     const HeightField&   hf_;

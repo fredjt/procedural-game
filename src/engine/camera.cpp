@@ -65,6 +65,13 @@ void Camera::update(float dt, const InputState& in) {
     }
 }
 
+void Camera::debugSetPose(glm::vec3 pos, float yawRad, float pitchRad) {
+    position_ = pos;
+    yaw_   = yawRad;
+    pitch_ = glm::clamp(pitchRad, -1.55f, 1.55f);
+    fly_   = true;
+}
+
 glm::mat4 Camera::viewMatrix() const {
     const float cp = std::cos(pitch_);
     const glm::vec3 dir = glm::vec3(std::sin(yaw_) * cp,

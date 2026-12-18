@@ -50,19 +50,41 @@ void SplatMap::build(const HeightField& hf, const TerrainConfig& cfg,
             hf.normal(x, z, n);
             const float slope = 1.0f - glm::clamp(n.y, 0.0f, 1.0f);
 
-            // Discrete assignment; the blend band only smooths the visual
-            // boundary, dominant() stays one material per texel.
-            const float rockW = smoothstep(cfg.rockSlope - cfg.rockBlend,
-                                           cfg.rockSlope + cfg.rockBlend,
-                                           slope);
+            // Slope rule: rock on steep ground. Moisture rule: dry pockets
+            // sand, wet pockets grass, the middle stays dirt. Weights are
+            // smooth so the visual boundary has no seams; dominant() still
+            // picks one material per texel (argmax) for gameplay queries.
+            const float m = 0.5f + 0.5f *
+                HeightField::fbm(x / cfg.biomes.moistureWavelengthM,
+                                 z / cfg.biomes.moistureWavelengthM,
+                                 3, 2.0f, 0.5f, cfg.generation.seed + 21);
+            const float b = cfg.biomes.blend;
+            float wRock  = smoothstep(cfg.rockSlope - cfg.rockBlend,
+                                      cfg.rockSlope + cfg.rockBlend, slope);
+            float wSand  = smoothstep(cfg.biomes.sandDry + b,
+                                      cfg.biomes.sandDry - b, m);
+            float wGrass = smoothstep(cfg.biomes.grassWet - b,
+                                      cfg.biomes.grassWet + b, m);
+            float wDirt  = std::max(0.0f, 1.0f - wSand - wGrass);
+            const float invRest = 1.0f / std::max(wSand + wGrass + wDirt, 1e-6f);
+            const float rest = 1.0f - wRock;
+            wSand  *= invRest * rest;
+            wGrass *= invRest * rest;
+            wDirt  *= invRest * rest;
 
             const size_t t = static_cast<size_t>(j) * nx + i;
-            dominant_[t] = rockW >= 0.5f ? MAT_ROCK : MAT_DIRT;
+            uint8_t dom = MAT_DIRT;
+            float best = wDirt;
+            if (wGrass > best) { best = wGrass; dom = MAT_GRASS; }
+            if (wSand  > best) { best = wSand;  dom = MAT_SAND;  }
+            if (wRock  > best) { dom = MAT_ROCK; }
+            dominant_[t] = dom;
 
             const glm::vec3 col =
-                glm::mix(materialAlbedo(cfg.dirt, x, z, slope),
-                         materialAlbedo(cfg.rock, x, z, slope),
-                         rockW);
+                  wRock  * materialAlbedo(cfg.rock,  x, z, slope)
+                + wSand  * materialAlbedo(cfg.sand,  x, z, slope)
+                + wGrass * materialAlbedo(cfg.grass, x, z, slope)
+                + wDirt  * materialAlbedo(cfg.dirt,  x, z, slope);
             albedo_[t * 4 + 0] = toU8(col.r);
             albedo_[t * 4 + 1] = toU8(col.g);
             albedo_[t * 4 + 2] = toU8(col.b);

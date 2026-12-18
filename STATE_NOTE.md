@@ -6,8 +6,9 @@
   Identity fredjt <trent@tanchin.org>. Creds: `gh auth login` keyring on DESKTOP-R15
   (the old gho_ tokens in /home/fredt/.git-credentials are DEAD — do not use them).
 - Goal: Minecraft-alpha-style demo grown into a smooth-interpolated procedural game.
-  Composition demo is done; the active milestone is procedural generation
-  (design doc Approach A: fBm + domain warp, seed-driven).
+  Composition + procedural generation (design doc Approach A: fBm + domain warp,
+  seed-driven) + biome/material placement are done; next up is sculpt/delta layers
+  and chunking/LOD when the world outgrows one mesh.
 - System: Linux From Scratch r12.3, NVIDIA RTX 4070 (driver 620.85.02), X11 DISPLAY=:0.0,
   XAUTHORITY=/home/fredt/.Xauthority. Vulkan headers 1.4.363, libvulkan.so.1.4.365,
   Vulkan-Hpp modular (vulkan.hpp + handles/structs/funcs/enums/raii), GLFW 3.5.1, GLM, glslc.
@@ -132,17 +133,39 @@
 ## CONTROLS (implemented): WASD move, mouse look (click to grab), Space/Ctrl or Shift down?,
   F toggle walk/fly, Esc release mouse. Walk mode sticks to heightfield at eye height 1.62m.
 
+## BIOMES & WORLD SCALE: ✅ DONE (2026-12-18)
+- World grown 100x55 -> 240x160 m (user-approved expansion) so biome patches read at
+  world scale. Grid 0.5 m => 157,601 verts / 310,400 tris incl. skirt, one draw call.
+- SplatMap::build now blends FOUR materials per texel: rock from slope (rockSlope/rockBlend),
+  sand where a slow moisture fBm (wavelength 90 m, seed = generation.seed + 21, 3 octaves)
+  is dry (sandDry 0.35), grass where it is wet (grassWet 0.65), dirt in between (blend 0.06).
+  Weights are smoothstep-blended for seam-free albedo; dominant() = argmax keeps discrete
+  gameplay truth. Default-seed placement: 1.1% rock, 24.7% sand, 12.9% grass, 61.4% dirt.
+- Color lessons: the hemi sky light is blue-dominant, so any blue in a green albedo renders
+  TEAL under it — grass base is (0.085, 0.23, 0.045), deliberately blue-poor. Sand darkened
+  to (0.40, 0.33, 0.21) or it washes out to white under sun + sky.
+- fogDensity rescaled 0.0075 -> 0.0035 for the bigger world (old value ate ~half of everything
+  past 100 m and hid the biomes in haze).
+- Verification: aerial DEMO_CAM captures show distinct sand/grass/dirt/rock patches;
+  determinism re-checked — two identical-pose runs give byte-identical PNGs (md5 match).
+- No xdotool and no apt in this container, so headless camera moves go through the DEMO_CAM
+  env hook, not XTest synthetic input.
+
 ## DEBUG LEFT IN CODE (remove later):
 - vulkan_context.cpp createInstanceAndSurface: printf of instance extensions.
 - vulkan_context.cpp glfwCreateWindowSurface: glfwGetError message (keep — good error handling).
+- Camera::debugSetPose + main.cpp env hook DEMO_CAM="x z yawDeg pitchDeg [alt]": places the
+  eye for headless screenshot verification (aerial biome checks). Small and harmless, but
+  it is a test hook — remove or gate it if it ever conflicts with real input work.
 
 ## NEXT STEPS
 1. Remove the debug printf of instance extensions.
-2. Biomes: fill MAT_SAND / MAT_GRASS with height/moisture rules; then sculpt/delta layer.
+2. Sculpt/delta layer (player-made terrain edits) on top of the generated ground.
 3. Chunking/streaming when the world outgrows one pad (re-test splat textures there;
    see DRIVER QUIRK above).
 4. Shell gotchas when verifying: keep the whole Xvfb session inside one command (it dies
    with the shell otherwise), and never end a `sed && cmake && ...` chain with `&` (the
    whole chain backgrounds and the demo races the rebuild) — use `;` to isolate.
    Stale demo instances pin VRAM (ErrorOutOfDeviceMemory on the next run): start with
-   `pkill -x dirt_pad_demo`.
+   `pkill -x dirt_pad_demo`. The demo's stdout is fully buffered when redirected, so
+   startup printfs only appear after exit or via `stdbuf -oL`.

@@ -16,12 +16,13 @@
 namespace demo {
 
 struct TerrainConfig {
-    // ---- The pad: about one American football field -----------------------
-    // Field of play is 91.4m x 48.8m; we give a little margin around it.
-    float padLengthM  = 100.0f;   // X extent (long axis)
-    float padWidthM   = 55.0f;    // Z extent (short axis)
+    // ---- The world: extent and sampling ------------------------------------
+    // World extent. Grown from the original ~100x55 pad (user-approved) so
+    // biome bands and moisture patches read at world scale, not tile scale.
+    float padLengthM  = 240.0f;   // X extent
+    float padWidthM   = 160.0f;   // Z extent
 
-    // Mesh sampling density. 0.5m => 201x111 grid ~= 44k triangles.
+    // Mesh sampling density. 0.5m => 481x321 grid ~= 309k triangles.
     // The *surface* smoothness is analytic (the height function is smooth
     // everywhere); spacing only controls how well the mesh follows it.
     float gridSpacingM = 0.5f;
@@ -74,8 +75,31 @@ struct TerrainConfig {
         {0.300f, 0.285f, 0.265f},  // cool gray, reads as stone against dirt
         0.12f, 0.55f, 0.11f, 909, 0.10f,
     };
+    SurfaceMaterial sand = {
+        {0.400f, 0.330f, 0.210f},  // dry tan, reads against dirt and grass
+        0.10f, 0.40f, 0.09f, 666, 0.08f,
+    };
+    SurfaceMaterial grass = {
+        // Green-heavy and blue-poor: the hemi sky light is blue-dominant, so
+        // any blue in the albedo turns the patches teal instead of green.
+        {0.085f, 0.230f, 0.045f},
+        0.18f, 0.25f, 0.05f, 555, 0.18f,
+    };
     float rockSlope = 0.12f;  // slope (1 - normalY) where rock takes over
     float rockBlend = 0.05f;  // half-width of the visual blend band
+
+    // ---- Biomes: moisture-driven placement on top of the slope rule --------
+    // A slow moisture fbm (seeded from the world seed) splits the non-rock
+    // ground: dry pockets go sandy, wet pockets go grassy, in between stays
+    // dirt. Thresholds are on moisture in [0,1]; the fbm concentrates around
+    // 0.5, so sand/grass need thresholds ~0.8 sigma out to stay patchy.
+    struct Biomes {
+        float moistureWavelengthM = 90.0f;  // patch size of the moisture field
+        float sandDry   = 0.35f;  // moisture below this (minus blend) -> sand
+        float grassWet  = 0.65f;  // moisture above this (plus blend) -> grass
+        float blend     = 0.06f;  // half-width of the visual blend bands
+    };
+    Biomes biomes;
 
     // The pad is a finite slab; a "skirt" hangs the border down so you never
     // see the cut edge from outside — it reads as a dirt pad in the void.
@@ -88,7 +112,10 @@ struct TerrainConfig {
     glm::vec3 sunColor   = {1.15f, 1.08f, 0.98f};
     glm::vec3 hemiSky    = {0.30f, 0.36f, 0.48f};
     glm::vec3 hemiGround = {0.22f, 0.17f, 0.12f};               // dirt bounce
-    float fogDensity     = 0.0075f;                             // exp(-density*dist)
+    // exp(-density*dist). Was 0.0075 for the ~100m pad; rescaled for the
+    // 240m world so biome patches stay readable past ~100m (0.0035 keeps
+    // ~70% visibility at 100m, ~50% at 200m).
+    float fogDensity     = 0.0035f;
 
     // ---- Camera (the "player", in its most primitive form) ------------------
     struct Camera {

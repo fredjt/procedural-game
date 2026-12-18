@@ -1,13 +1,14 @@
 # Dirt Pad Demo
 
 A deliberately tiny, *Minecraft-alpha-era*-scoped demo with modern rendering:
-a dirt pad the size of a football field (~100 x 60 m) with one smooth hill in
-the middle, rendered with **Vulkan** as a single interpolated heightfield mesh.
+a 240 x 160 m procedural world with one smooth hill in the middle, rendered
+with **Vulkan** as a single interpolated heightfield mesh.
 
-No player entity, no terrain *generation* yet — the focus is the terrain's
-**physical makeup / geometry** (composition, smoothing, shading) so it can be
-tweaked quickly. Terrain generation (procedural noise, erosion, biomes) plugs
-into `Heightfield` later; the composition layer is already built to receive it.
+The focus is the terrain's **physical makeup / geometry** (generation,
+composition, smoothing, shading) so it can be tweaked quickly. Ground is
+seed-driven fBm; surface materials (rock / sand / grass / dirt) are placed by
+slope and moisture rules. No player entity and no inventory yet — the terrain
+*is* the demo for now.
 
 ## Build
 
@@ -47,9 +48,9 @@ exactly like a Minecraft spectator. Fly mode is for inspecting the mesh.
 | `src/terrain/terrain_mesh.*`     | Grid mesh builder: interpolated vertices, analytic normals, vertex-color "dirt variation", plus a watertight skirt so the pad edges never show gaps |
 | `shaders/terrain.vert/.frag`     | Directional sun + hemisphere ambient + slope-based shading, linear-space lighting, gamma-encoded output, exponential-squared height fog into the sky color |
 
-Everything is one big indexed draw call (the pad is ~380k triangles at default
-settings — trivial for a discrete GPU). Chunking/streaming/LOD is the next
-step once terrain generation arrives (see roadmap below).
+Everything is one big indexed draw call (~310k triangles at default settings —
+trivial for a discrete GPU). Chunking/streaming/LOD is the next step (see
+roadmap below).
 
 ### Tweaking
 
@@ -60,10 +61,14 @@ Edit `TerrainConfig` and rebuild, e.g.:
   `generation.octaves`, `generation.warpM`, `generation.ridgeMix` — the
   procedural ground: seed-driven domain-warped fBm (ridgeMix blends toward
   ridged crests). Same seed => same world, everywhere
-- `rockSlope`, `rockBlend` — where rock takes over from dirt (slope = 1 - normalY)
-  and how wide the visual blend band is; `dirt.*` / `rock.*` — per-material
-  albedo knobs. Materials are separate entities: `SplatMap::dominant()` keeps
-  the discrete placement truth for gameplay, `albedoAt()` the baked look
+- `rockSlope`, `rockBlend` — where rock takes over (slope = 1 - normalY) and
+  how wide the visual blend band is
+- `biomes.moistureWavelengthM`, `biomes.sandDry`, `biomes.grassWet`,
+  `biomes.blend` — moisture-driven biomes: a slow seeded fBm makes dry pockets
+  sandy, wet pockets grassy, in between dirt
+- `dirt.*` / `rock.*` / `sand.*` / `grass.*` — per-material albedo knobs.
+  Materials are separate entities: `SplatMap::dominant()` keeps the discrete
+  placement truth for gameplay, `albedoAt()` the baked look
 - `padLengthM`, `padWidthM`, `gridSpacingM` — pad size and mesh density
 - `sunDir`, `sunColor`, `hemiSky`, `hemiGround`, `fogDensity`, `skyColor`
 - `camera.eyeHeightM`, `camera.walkSpeed`, `camera.flySpeed`, `camera.mouseSensitivity`
@@ -92,7 +97,8 @@ The mesh is regenerated on every run, so iteration is instant.
 2. Terrain generation: value/simplex noise layers -> `Heightfield` sources.
 3. Chunked meshing + LOD (CDLOD/clipmap style) + streaming, replacing the
    single mega-mesh.
-4. Surface composition beyond dirt: slope/height-based material blending,
-   splat textures.
+4. Surface composition beyond dirt: **done for blending** — slope + moisture
+   biome rules (rock/sand/grass/dirt) with smooth albedo transitions;
+   splat *textures* are still future.
 5. Player entity + controls, then mobile ports (Android first — Vulkan is
    native there).

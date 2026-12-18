@@ -3,11 +3,13 @@
 // a flat dirt pad the size of a football field with one smooth hill in the
 // middle, rendered as a single interpolated heightfield mesh (Vulkan).
 //
-// Scope on purpose: no player entity, no terrain *generation* yet — just the
-// terrain composition (mesh, shader, camera) so geometry tweaks are easy.
+// Scope on purpose: no player entity, no inventory — the terrain itself:
+// seed-driven generation, biome/material placement, mesh, shader, camera.
 //
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <stdexcept>
 
 #include <glm/glm.hpp>
@@ -35,6 +37,15 @@ int main() {
                     mesh.spacing());
         mesh.applyAlbedo(splat);
         demo::Camera         camera(cfg, heightfield);
+        if (const char* pose = std::getenv("DEMO_CAM")) {
+            // "x z yawDeg pitchDeg [alt]": eye at terrain + alt (default 35)
+            // in fly mode, for headless screenshot verification (STATE_NOTE).
+            float x, z, yawDeg, pitchDeg, alt = 35.0f;
+            if (std::sscanf(pose, "%f %f %f %f %f", &x, &z, &yawDeg, &pitchDeg, &alt) >= 4)
+                camera.debugSetPose({x, heightfield.height(x, z) + alt, z},
+                                    yawDeg * float(M_PI) / 180.0f,
+                                    pitchDeg * float(M_PI) / 180.0f);
+        }
         demo::VulkanContext  vulkan;
 
         std::printf("pad          : %.0f x %.0f m\n", cfg.padLengthM, cfg.padWidthM);
@@ -42,13 +53,17 @@ int main() {
         std::printf("mesh         : %zu vertices, %zu triangles (incl. skirt)\n",
                     mesh.vertices().size(), mesh.indices().size() / 3);
         {
-            const size_t rockTexels = std::count_if(splat.dominant().begin(),
-                                                    splat.dominant().end(),
-                                                    [](uint8_t m) { return m == demo::MAT_ROCK; });
-            const double pct = 100.0 * static_cast<double>(rockTexels) /
-                                       static_cast<double>(splat.dominant().size());
-            std::printf("materials    : %.1f%% rock, %.1f%% dirt (rockSlope=%.2f)\n",
-                        pct, 100.0 - pct, cfg.rockSlope);
+            const auto& dom = splat.dominant();
+            const double total = static_cast<double>(dom.size());
+            auto pct = [&](uint8_t slot) {
+                return 100.0 * static_cast<double>(std::count_if(
+                           dom.begin(), dom.end(),
+                           [slot](uint8_t m) { return m == slot; })) / total;
+            };
+            std::printf("materials    : %.1f%% rock, %.1f%% sand, %.1f%% grass, "
+                        "%.1f%% dirt (rockSlope=%.2f)\n",
+                        pct(demo::MAT_ROCK), pct(demo::MAT_SAND),
+                        pct(demo::MAT_GRASS), pct(demo::MAT_DIRT), cfg.rockSlope);
         }
         std::printf("controls     : W A S D move | mouse look | Space/Ctrl up-down | "
                     "F walk/fly | click to grab mouse | Esc release\n");
