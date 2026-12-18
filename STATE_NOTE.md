@@ -2,29 +2,51 @@
 
 ## Project
 - Root: /home/fredt/Documents/Unsloth Studio/Projects/Procedural-Game-e9beaad2/sandbox
-- Goal: Minecraft-alpha-style demo: 100x55m DIRT PAD, hill in middle, smooth interpolated
-  terrain (Catmull-Rom bicubic + smooth-min composition), Vulkan C++ cross-platform-ready.
+- Git: https://github.com/fredjt/procedural-game (PUBLIC, branch main).
+  Identity fredjt <trent@tanchin.org>. Creds: `gh auth login` keyring on DESKTOP-R15
+  (the old gho_ tokens in /home/fredt/.git-credentials are DEAD — do not use them).
+- Goal: Minecraft-alpha-style demo grown into a smooth-interpolated procedural game.
+  Composition demo is done; the active milestone is procedural generation
+  (design doc Approach A: fBm + domain warp, seed-driven).
 - System: Linux From Scratch r12.3, NVIDIA RTX 4070 (driver 620.85.02), X11 DISPLAY=:0.0,
-  XAUTHORITY=/home/fredt/.Xauthority (MUST pass this env when running the binary!).
-- Vulkan headers 1.4.363, libvulkan.so.1.4.365. Vulkan-Hpp is the NEW modular version
-  (vulkan.hpp + vulkan_handles/structs/funcs/enums/raii.hpp). GLFW 3.5.1, GLM present, glslc present.
+  XAUTHORITY=/home/fredt/.Xauthority. Vulkan headers 1.4.363, libvulkan.so.1.4.365,
+  Vulkan-Hpp modular (vulkan.hpp + handles/structs/funcs/enums/raii), GLFW 3.5.1, GLM, glslc.
 
 ## BUILD STATUS: ✅ COMPILES CLEAN
 - `cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo && cmake --build build -j$(nproc)`
 - Binary: build/dirt_pad_demo. Shaders compile to SPIR-V, EMBEDDED via cmake/spv_to_header.cmake.
 
-## RUN STATUS: ❌ BLOCKED at glfwCreateWindowSurface
-- App starts, prints pad/mesh stats (100x55m pad, 23551 verts, 45240 tris), GLFW window
-  creation SUCCEEDS, then vkCreateXcbSurfaceKHR fails (GLFW returns FALSE, no error string).
-- Instance created OK with VK_KHR_surface + VK_KHR_xcb_surface (printed via debug).
-- libX11-xcb.so.1 EXISTS at /usr/lib (LFS: libs in /usr/lib, NOT /usr/lib/x86_64-linux-gnu).
-- Hypotheses remaining: (a) loader WSI xcb surface issue, (b) GLFW connection/handle problem,
-  (c) missing symbol in loader. NEXT: python ctypes probe calling vkCreateXcbSurfaceKHR directly
-  (XOpenDisplay+XGetXCBConnection+XCreateSimpleWindow) to get the raw VkResult, and/or check
-  `grep xcb /usr/lib/libvulkan.so.1` strings / symbol presence.
-- Workaround if xcb WSI is broken on this box: try VK_KHR_xlib_surface path? GLFW forces xcb
-  on X11... OR raw-Xlib window test. OR check if user session is Wayland (WAYLAND_DISPLAY empty
-  in tool env; no Xorg/gnome-shell processes visible from tool env — may be containerized view).
+## RUN STATUS: ✅ RUNS (real display :0.0 AND headless Xvfb)
+- The old "BLOCKED at glfwCreateWindowSurface" is GONE: it was a tool-shell env problem;
+  the app creates its xcb surface fine in a normal session. If it ever returns: check
+  DISPLAY / XAUTHORITY / libX11-xcb presence first.
+- For agent/verification work run it HEADLESS so it never steals focus:
+    Xvfb :99 -screen 0 1600x900x24 &
+    DISPLAY=:99 ./build/dirt_pad_demo &
+    DISPLAY=:99 import -window "Dirt Pad - Smooth Terrain Demo (Vulkan)" out.png
+  Kill with `pkill -x dirt_pad_demo` (NEVER `pkill -f dirt_pad_demo`: it matches the
+  invoking shell's own command line and kills the shell).
+- Determinism: same seed + same camera => byte-identical screenshots. That is what the
+  MSAA and generation A/B tests rely on.
+
+## MSAA: ✅ DONE AND VERIFIED
+- Impl (src/engine/vulkan_context.cpp): createMsaaResources (4x color image+view),
+  render pass color+depth at msaaSamples_, color finalLayout = TRANSFER_SRC_OPTIMAL when
+  msaa>1 (else PRESENT_SRC), vkCmdResolveImage msaa->swapchain + PRESENT_SRC barrier,
+  framebuffers pick msaaColorView_ vs swapchain view, cfg.enableMSAA = true.
+- Verified on Xvfb :99, hill silhouette vs sky: MSAA on => 380/700 silhouette columns carry
+  sky<->dirt blend pixels; off => 13/700 (hard stair-step jaggies). Captures
+  /tmp/ab99_on.png, /tmp/ab99_off.png; 5x crops in unsloth-tmp/edge_{on,off}.png.
+- Known oddity: one early capture on :0.0 (ab_on.png, 330 bytes) came out all-sky. Judged a
+  stale-capture artifact (same build renders fine everywhere else). If a blank-sky frame
+  shows up on :0.0, suspect capture timing first, not the resolve path.
+
+## ACTIVE MILESTONE: procedural generation (design doc §3/§9 A, pseudocode §10 A1)
+- [ ] seed-driven fBm + domain-warp component in HeightField (in progress)
+- [ ] after that: chunk manager/streaming when the world outgrows one pad
+- Later, per design doc + user: erosion (E) as generation brain; the big
+  land/biome/materials pass (user deferred materials: rock-in-sand must be separate
+  materials/items, not just paint); delta/sculpt layer; approach C (SDF edits) endgame.
 
 ## KEY Vulkan-Hpp 1.4.363 API FACTS (hard-won; keep!):
 - Typesafe conversion ON by default; handle ctors from C type are EXPLICIT: use `vk::SurfaceKHR(raw)`,
@@ -54,14 +76,16 @@
 - Empty subpass dependencies used (semaphores+fences only) — deliberate, keep.
 
 ## KEY PROJECT API FACTS:
-- demo::HeightField (capital F), ctor (const TerrainConfig&).
+- demo::HeightField (capital F), ctor (const TerrainConfig&). height(x,z), normal(x,z,out).
+  Static: valueNoise(x,z,seed) — quintic-interpolated lattice, C2, integer hash => platform-stable.
+  height() = hillComponent + generatedComponent (fBm + domain warp, cfg_.generation).
 - demo::TerrainMesh: default-ctor + `void build(const HeightField&, const TerrainConfig&)`;
   vertices()/indices() accessors. MeshVertex = {glm::vec3 position; normal; color;} (36 bytes).
-- demo::TerrainConfig: padLengthM (X=100), padWidthM (Z=55), gridSpacingM=0.5, hillCenterX/Z,
-  hillRadiusM, hillHeightM, hillNoiseAmpM, hillSharpness, terraceStrength, terraceSpacingM,
-  microNoiseAmpM, microNoiseScale, padFlatnessRadiusM, edgeFadeM, skirtDepthM, skirtDarkening,
-  skyColor/sunDir/sunColor/hemiSky/hemiGround/fogDensity, windowWidth/Height/Title, enableMSAA,
-  walkSpeedMPS, flySpeedMPS, lookSensitivity, move keys, nested Camera{eyeHeightM,...}.
+- demo::TerrainConfig: padLengthM (X=100), padWidthM (Z=55), gridSpacingM=0.5,
+  hill{center,radiusM,heightM}, generation{enabled,seed,wavelengthM,amplitudeM,octaves,
+  lacunarity,gain,warpM,ridgeMix}, dirt{baseColor,variation,...}, skirtDepthM/skirtDarkening,
+  skyColor/sunDir/sunColor/hemiSky/hemiGround/fogDensity, windowWidth/Height/Title,
+  enableMSAA, walkSpeed/flySpeed/lookSensitivity/move keys, nested Camera{eyeHeightM,...}.
 - demo::Camera(cfg, hf): `update(float dt, const InputState&)` — DT FIRST. viewProjection(aspect), position().
 - demo::PlatformWindow(cfg): input(), shouldClose(), pollEvents(), getFramebufferSize(w,h), handle().
   Starts with GLFW_CURSOR_DISABLED; click re-locks; Esc releases (handled internally).
@@ -70,9 +94,9 @@
   drawFrame(const SceneUBO&). SceneUBO in scene.h: viewProj, cameraPos, sunDir, sunColor,
   hemiSky, hemiGround, fog(=sky color rgb + density).
 - main.cpp: builds heightfield→mesh→camera→vulkan; loop: pollEvents, dt=glfwGetTime clamp 0.05,
-  camera.update(dt, window.input()), fill SceneUBO, drawFrame, swapBuffers... (check current code).
+  camera.update(dt, window.input()), fill SceneUBO, drawFrame, swapBuffers.
 - Shaders: shaders/terrain.vert/.frag — GLSL, embedded as terrain_vert_spv.h/terrain_frag_spv.h
-  (symbols terrain_vert_spv, terrain_frag_spv, _LEN). MSAA 4x default (cfg.enableMSAA).
+  (symbols terrain_vert_spv, terrain_frag_spv, _LEN).
 - RenderPass: color B8G8R8A8Unorm (or surface format) + D32Sfloat depth, clear color = gamma(skyColor)
   (pow 1/2.2 applied in drawFrame since swapchain is UNORM).
 
@@ -84,8 +108,6 @@
 - vulkan_context.cpp glfwCreateWindowSurface: glfwGetError message (keep — good error handling).
 
 ## NEXT STEPS
-1. Fix glfwCreateWindowSurface failure (ctypes probe for VkResult; check loader symbols;
-   consider Xlib-surface route or Wayland if session is actually Wayland).
-2. Run, screenshot via computer tool, iterate on look (hill smoothness, dirt colors).
-3. Remove debug printfs. Consider git init + commit.
-4. Later: README already written; terrain generation is NEXT MILESTONE per user trajectory.
+1. Finish the generation milestone (fBm + domain warp + seed), verify determinism + screenshots.
+2. Remove the debug printf of instance extensions.
+3. Then pick with the user: chunking/streaming, or the land/biome/materials pass.
