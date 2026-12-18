@@ -1,0 +1,75 @@
+//
+// Dirt Pad Demo — Minecraft-alpha-era scope, modern rendering:
+// a flat dirt pad the size of a football field with one smooth hill in the
+// middle, rendered as a single interpolated heightfield mesh (Vulkan).
+//
+// Scope on purpose: no player entity, no terrain *generation* yet — just the
+// terrain composition (mesh, shader, camera) so geometry tweaks are easy.
+//
+#include <algorithm>
+#include <cstdio>
+#include <stdexcept>
+
+#include <glm/glm.hpp>
+
+#include "engine/camera.h"
+#include "engine/platform_window.h"
+#include "engine/scene.h"
+#include "engine/vulkan_context.h"
+#include "terrain/heightfield.h"
+#include "terrain/terrain_config.h"
+#include "terrain/terrain_mesh.h"
+
+int main() {
+    try {
+        demo::TerrainConfig cfg;
+
+        demo::PlatformWindow window(cfg);
+        demo::HeightField    heightfield(cfg);
+        demo::TerrainMesh    mesh;
+        mesh.build(heightfield, cfg);
+        demo::Camera         camera(cfg, heightfield);
+        demo::VulkanContext  vulkan;
+
+        std::printf("pad          : %.0f x %.0f m\n", cfg.padLengthM, cfg.padWidthM);
+        std::printf("grid spacing : %.2f m\n", cfg.gridSpacingM);
+        std::printf("mesh         : %zu vertices, %zu triangles (incl. skirt)\n",
+                    mesh.vertices().size(), mesh.indices().size() / 3);
+        std::printf("controls     : W A S D move | mouse look | Space/Ctrl up-down | "
+                    "F walk/fly | click to grab mouse | Esc release\n");
+        vulkan.init(window, cfg, mesh);
+
+        double lastTime = glfwGetTime();
+        while (!window.shouldClose()) {
+            window.pollEvents();
+
+            const double now = glfwGetTime();
+            const double dt  = std::min(now - lastTime, 0.05); // clamp hitches
+            lastTime = now;
+            camera.update(dt, window.input());
+            // Consume-then-clear: mouse deltas and key edges are per-frame.
+            // Without this the callback accumulator grows forever and the
+            // camera keeps spinning off the last delta (no resistance).
+            window.clearAccumulatedInput();
+
+            demo::SceneUBO scene{};
+            int w = 0, h = 0;
+            window.getFramebufferSize(w, h);
+            const float aspect = (w > 0 && h > 0) ? static_cast<float>(w) / static_cast<float>(h) : 16.0f / 9.0f;
+
+            scene.viewProj  = camera.viewProjection(aspect);
+            scene.cameraPos = glm::vec4(camera.position(), 0.0f);
+            scene.sunDir    = glm::vec4(cfg.sunDir, 0.0f);
+            scene.sunColor  = glm::vec4(cfg.sunColor, 1.0f);
+            scene.hemiSky   = glm::vec4(cfg.hemiSky, 1.0f);
+            scene.hemiGround = glm::vec4(cfg.hemiGround, 1.0f);
+            scene.fog       = glm::vec4(cfg.skyColor, cfg.fogDensity);
+
+            vulkan.drawFrame(scene);
+        }
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "fatal: %s\n", e.what());
+        return 1;
+    }
+    return 0;
+}

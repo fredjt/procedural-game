@@ -1,0 +1,91 @@
+# Dirt Pad Demo
+
+A deliberately tiny, *Minecraft-alpha-era*-scoped demo with modern rendering:
+a dirt pad the size of a football field (~100 x 60 m) with one smooth hill in
+the middle, rendered with **Vulkan** as a single interpolated heightfield mesh.
+
+No player entity, no terrain *generation* yet — the focus is the terrain's
+**physical makeup / geometry** (composition, smoothing, shading) so it can be
+tweaked quickly. Terrain generation (procedural noise, erosion, biomes) plugs
+into `Heightfield` later; the composition layer is already built to receive it.
+
+## Build
+
+Requires: CMake >= 3.18, a C++20 compiler, `glslc` (ShaderCompilers), Vulkan
+SDK headers/loader, GLFW 3.4+, GLM.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build -j
+./build/dirt_pad_demo
+```
+
+(`glslc` ships with Vulkan SDK / `glslang-tools`. SPIR-V is compiled at build
+time and embedded into the binary via `cmake/spv_to_header.cmake`, so the
+executable is self-contained — this matters for the Android/iOS port later.)
+
+## Controls
+
+| Input        | Action                                  |
+|--------------|-----------------------------------------|
+| Mouse        | Look (click window to grab the pointer) |
+| W / A / S / D| Move forward/back/left/right            |
+| Space / Ctrl | Up / down (fly mode)                    |
+| F            | Toggle walk (ground-constrained) / fly  |
+| Esc          | Release pointer                          |
+
+Default mode is **walk**: the camera sits at face height (~1.7 m above the
+terrain) and slides along the surface — including up and over the hill —
+exactly like a Minecraft spectator. Fly mode is for inspecting the mesh.
+
+## Where the terrain "composition" lives
+
+| File | Role |
+|------|------|
+| `src/terrain/terrain_config.h`   | All knobs: pad size, grid resolution, hill, noise, colors, lighting, camera |
+| `src/terrain/heightfield.*`      | `Heightfield` — the composited elevation function: base dirt plane + smooth hill + smooth noise, all analytically differentiable |
+| `src/terrain/terrain_mesh.*`     | Grid mesh builder: interpolated vertices, analytic normals, vertex-color "dirt variation", plus a watertight skirt so the pad edges never show gaps |
+| `shaders/terrain.vert/.frag`     | Directional sun + hemisphere ambient + slope-based shading, linear-space lighting, gamma-encoded output, exponential-squared height fog into the sky color |
+
+Everything is one big indexed draw call (the pad is ~380k triangles at default
+settings — trivial for a discrete GPU). Chunking/streaming/LOD is the next
+step once terrain generation arrives (see roadmap below).
+
+### Tweaking
+
+Edit `TerrainConfig` and rebuild, e.g.:
+
+- `hillHeight`, `hillRadius`, `hillFlatness` — the middle hill
+- `noiseAmplitude`, `noiseFrequency`, `noiseOctaves` — dirt undulation
+- `padWidth`, `padDepth`, `gridNX`, `gridNZ` — pad size and mesh density
+- `sunDir`, `sunColor`, `hemiSky`, `hemiGround`, `fogDensity`, `skyColor`
+- `cameraSpeed`, `eyeHeight`, `startX/startZ`
+
+The mesh is regenerated on every run, so iteration is instant.
+
+## Architecture notes
+
+- **C++20, cross-platform by design.** Platform code is isolated in
+  `PlatformWindow` (GLFW now; the same seam becomes an Android `Surface`/
+  iOS `CAMetalLayer`-backed surface later — everything above it is pure C++).
+  The CMake build is portable; Android/iOS toolchains are the remaining
+  wiring work.
+- **Vulkan** (Vulkan-Hpp, exceptions-enabled convenience overloads): one
+  graphics queue, swapchain with optional 4x MSAA, one render pass
+  (color+depth), a single descriptor set per frame in flight holding a 160-byte
+  uniform buffer, one pipeline, fences+semaphores, in-flight frame parallelism
+  of 2, and full swapchain recreation on resize.
+- **Smoothness** is the point: the heightfield is analytic (no voxel steps),
+  normals are computed analytically from the same function the mesh samples,
+  and MSAA + gamma-correct shading hide the remaining discretization.
+
+## Roadmap (agreed direction)
+
+1. This demo: static composited pad + hill, walk/fly camera. **done**
+2. Terrain generation: value/simplex noise layers -> `Heightfield` sources.
+3. Chunked meshing + LOD (CDLOD/clipmap style) + streaming, replacing the
+   single mega-mesh.
+4. Surface composition beyond dirt: slope/height-based material blending,
+   splat textures.
+5. Player entity + controls, then mobile ports (Android first — Vulkan is
+   native there).
