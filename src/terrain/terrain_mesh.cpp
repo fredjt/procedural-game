@@ -1,37 +1,13 @@
 #include "terrain/terrain_mesh.h"
 
 #include "terrain/heightfield.h"
+#include "terrain/splatmap.h"
 #include "terrain/terrain_config.h"
 
 #include <cmath>
 #include <cstddef>
 
 namespace demo {
-namespace {
-
-// The dirt color composition: base albedo * smooth noise variation, darkened
-// by slope (cheap fake AO in dips and crevices). Skirt faces get extra dark.
-glm::vec3 dirtColor(const HeightField& hf, const TerrainConfig& cfg,
-                    float x, float z, float normalY, bool isSkirt) {
-    (void)hf; // reserved: future components may sample the height itself
-    glm::vec3 col = cfg.dirt.baseColor;
-
-    const float n = 0.65f * HeightField::valueNoise(x * cfg.dirt.variationScaleA,
-                                                    z * cfg.dirt.variationScaleA,
-                                                    cfg.dirt.colorSeed)
-                  + 0.35f * HeightField::valueNoise(x * cfg.dirt.variationScaleB,
-                                                    z * cfg.dirt.variationScaleB,
-                                                    cfg.dirt.colorSeed + 7);
-    col *= 1.0f + cfg.dirt.variation * n;
-
-    const float slope = glm::clamp(1.0f - normalY, 0.0f, 1.0f);
-    col *= 1.0f - cfg.dirt.slopeDarkening * slope;
-
-    if (isSkirt) col *= cfg.skirtDarkening;
-    return col;
-}
-
-} // namespace
 
 void TerrainMesh::build(const HeightField& hf, const TerrainConfig& cfg) {
     vertices_.clear();
@@ -41,6 +17,8 @@ void TerrainMesh::build(const HeightField& hf, const TerrainConfig& cfg) {
     const int nz = static_cast<int>(std::lround(cfg.padWidthM  / cfg.gridSpacingM)) + 1;
     const float x0 = -cfg.padLengthM * 0.5f;
     const float z0 = -cfg.padWidthM  * 0.5f;
+    nx_ = nx; nz_ = nz; x0_ = x0; z0_ = z0; spacing_ = cfg.gridSpacingM;
+    skirtDark_ = cfg.skirtDarkening;
 
     auto vid = [nx](int i, int j) { return static_cast<uint32_t>(j * nx + i); };
 
@@ -58,7 +36,7 @@ void TerrainMesh::build(const HeightField& hf, const TerrainConfig& cfg) {
             MeshVertex v;
             v.position = {x, y, z};
             v.normal   = n;
-            v.color    = dirtColor(hf, cfg, x, z, n.y, false);
+            v.color    = {1.0f, 1.0f, 1.0f};  // filled by applyAlbedo()
             vertices_.push_back(v);
         }
     }
@@ -104,8 +82,8 @@ void TerrainMesh::build(const HeightField& hf, const TerrainConfig& cfg) {
         s1.position = pos1 + glm::vec3(0.0f, -cfg.skirtDepthM, 0.0f);
         s0.normal = wallNormal;
         s1.normal = wallNormal;
-        s0.color = dirtColor(hf, cfg, pos0.x, pos0.z, 0.0f, true);
-        s1.color = dirtColor(hf, cfg, pos1.x, pos1.z, 0.0f, true);
+        s0.color = glm::vec3(skirtDark_);  // multiplied by albedo in applyAlbedo()
+        s1.color = glm::vec3(skirtDark_);
 
         vertices_.push_back(s0);
         vertices_.push_back(s1);
@@ -113,6 +91,14 @@ void TerrainMesh::build(const HeightField& hf, const TerrainConfig& cfg) {
         const uint32_t i0 = base + static_cast<uint32_t>(2 * k);
         const uint32_t i1 = i0 + 1;
         indices_.insert(indices_.end(), {p0, i0, i1,  p0, i1, p1});
+    }
+}
+
+void TerrainMesh::applyAlbedo(const SplatMap& splat) {
+    for (MeshVertex& v : vertices_) {
+        // Top vertices carry white (x1 = albedo); skirt vertices carry
+        // skirtDark_ (x albedo = darkened albedo). One pass for both.
+        v.color = splat.albedoAt(v.position.x, v.position.z) * v.color;
     }
 }
 

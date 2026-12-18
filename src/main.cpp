@@ -17,6 +17,8 @@
 #include "engine/scene.h"
 #include "engine/vulkan_context.h"
 #include "terrain/heightfield.h"
+#include "terrain/material.h"
+#include "terrain/splatmap.h"
 #include "terrain/terrain_config.h"
 #include "terrain/terrain_mesh.h"
 
@@ -28,6 +30,10 @@ int main() {
         demo::HeightField    heightfield(cfg);
         demo::TerrainMesh    mesh;
         mesh.build(heightfield, cfg);
+        demo::SplatMap       splat;
+        splat.build(heightfield, cfg, mesh.nx(), mesh.nz(), mesh.x0(), mesh.z0(),
+                    mesh.spacing());
+        mesh.applyAlbedo(splat);
         demo::Camera         camera(cfg, heightfield);
         demo::VulkanContext  vulkan;
 
@@ -35,6 +41,15 @@ int main() {
         std::printf("grid spacing : %.2f m\n", cfg.gridSpacingM);
         std::printf("mesh         : %zu vertices, %zu triangles (incl. skirt)\n",
                     mesh.vertices().size(), mesh.indices().size() / 3);
+        {
+            const size_t rockTexels = std::count_if(splat.dominant().begin(),
+                                                    splat.dominant().end(),
+                                                    [](uint8_t m) { return m == demo::MAT_ROCK; });
+            const double pct = 100.0 * static_cast<double>(rockTexels) /
+                                       static_cast<double>(splat.dominant().size());
+            std::printf("materials    : %.1f%% rock, %.1f%% dirt (rockSlope=%.2f)\n",
+                        pct, 100.0 - pct, cfg.rockSlope);
+        }
         std::printf("controls     : W A S D move | mouse look | Space/Ctrl up-down | "
                     "F walk/fly | click to grab mouse | Esc release\n");
         vulkan.init(window, cfg, mesh);

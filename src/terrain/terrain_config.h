@@ -56,9 +56,12 @@ struct TerrainConfig {
     };
     Generation generation;
 
-    // ---- Dirt appearance ---------------------------------------------------
-    // Base albedo is linear-space; the fragment shader applies gamma.
-    struct Dirt {
+    // ---- Surface materials: separate items, not paint -----------------------
+    // Each material has its own albedo knobs and (later) its own item identity.
+    // Placement is discrete per texel in SplatMap::dominant(); rockSlope/rockBlend
+    // drive where rock takes over from dirt (slope = 1 - normalY) and how wide
+    // the visual blend band at that boundary is.
+    struct SurfaceMaterial {
         glm::vec3 baseColor     = {0.34f, 0.235f, 0.155f};
         float variation         = 0.14f;  // +/- color noise strength (fraction)
         float variationScaleA   = 0.30f;  // fine grain, cycles per meter
@@ -66,7 +69,13 @@ struct TerrainConfig {
         int   colorSeed         = 4242;
         float slopeDarkening    = 0.22f;  // steep slopes darken (fake AO in dips)
     };
-    Dirt dirt;
+    SurfaceMaterial dirt;  // defaults above
+    SurfaceMaterial rock = {
+        {0.300f, 0.285f, 0.265f},  // cool gray, reads as stone against dirt
+        0.12f, 0.55f, 0.11f, 909, 0.10f,
+    };
+    float rockSlope = 0.12f;  // slope (1 - normalY) where rock takes over
+    float rockBlend = 0.05f;  // half-width of the visual blend band
 
     // The pad is a finite slab; a "skirt" hangs the border down so you never
     // see the cut edge from outside — it reads as a dirt pad in the void.

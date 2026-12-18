@@ -54,6 +54,25 @@
   land/biome/materials pass (user deferred materials: rock-in-sand must be separate
   materials/items, not just paint); delta/sculpt layer; approach C (SDF edits) endgame.
 
+## MILESTONE: materials pass 1 (dirt + rock proof) — DONE 2026-12-18
+- material.h: slots MAT_DIRT / MAT_ROCK / MAT_SAND / MAT_GRASS — discrete entities,
+  item identity comes later (user rule: rock is its own item, not paint on sand).
+- SplatMap (splatmap.h/.cpp), built on the mesh grid: dominant() = discrete
+  placement truth (one slot per texel, what gameplay queries); albedo()/albedoAt()
+  = baked linear albedo (per-material base * noise variation * slope darkening,
+  blended across rockSlope +/- rockBlend).
+- TerrainConfig: SurfaceMaterial dirt / rock + rockSlope (0.12) / rockBlend (0.05).
+- TerrainMesh::applyAlbedo(): vertex color = baked albedo (x skirtDark on skirt).
+- Verified headless on Xvfb: rock grey on steep slopes, dirt brown on the pad,
+  smooth boundary band; 7.6% rock at defaults (unsloth-tmp/mat3.png, mat_zoom.png).
+- DRIVER QUIRK (cost an hour, bisected): a descriptor set mixing a UBO write and a
+  combined-image-sampler write makes this NVIDIA driver hand the pipeline a ZEROED
+  UBO -> terrain vanishes, only the clear color shows. Hardcoded clip-space drew
+  fine; a sunColor probe read 0; single-binding layout worked. DECISION: no splat
+  texture — albedo baked into vertex color (splat texels were 1:1 with vertices
+  anyway, so the 0.5 m grid loses nothing). Revisit texture splatting in the
+  chunking pass (separate descriptor set or push descriptors; re-test here first).
+
 ## KEY Vulkan-Hpp 1.4.363 API FACTS (hard-won; keep!):
 - Typesafe conversion ON by default; handle ctors from C type are EXPLICIT: use `vk::SurfaceKHR(raw)`,
   and `static_cast<VkInstance>(instance)` for GLFW. Null checks: `static_cast<VkT>(h) == VK_NULL_HANDLE`
@@ -86,7 +105,11 @@
   Static: valueNoise(x,z,seed) — quintic-interpolated lattice, C2, integer hash => platform-stable.
   height() = hillComponent + generatedComponent (fBm + domain warp, cfg_.generation).
 - demo::TerrainMesh: default-ctor + `void build(const HeightField&, const TerrainConfig&)`;
-  vertices()/indices() accessors. MeshVertex = {glm::vec3 position; normal; color;} (36 bytes).
+  vertices()/indices() accessors + nx()/nz()/x0()/z0()/spacing() grid info and
+  applyAlbedo(const SplatMap&). MeshVertex = {position, normal, color} (36 bytes);
+  color = baked material albedo (x skirtDark on the skirt).
+- demo::SplatMap: build(hf, cfg, nx, nz, x0, z0, spacing); dominant() (uint8 slots),
+  albedo() (RGBA8), materialAt(x,z), albedoAt(x,z). Slots in material.h.
 - demo::TerrainConfig: padLengthM (X=100), padWidthM (Z=55), gridSpacingM=0.5,
   hill{center,radiusM,heightM}, generation{enabled,seed,wavelengthM,amplitudeM,octaves,
   lacunarity,gain,warpM,ridgeMix}, dirt{baseColor,variation,...}, skirtDepthM/skirtDarkening,
@@ -115,7 +138,11 @@
 
 ## NEXT STEPS
 1. Remove the debug printf of instance extensions.
-2. Then pick with the user: chunking/streaming, or the land/biome/materials pass.
-3. Shell gotchas when verifying: keep the whole Xvfb session inside one command (it dies
+2. Biomes: fill MAT_SAND / MAT_GRASS with height/moisture rules; then sculpt/delta layer.
+3. Chunking/streaming when the world outgrows one pad (re-test splat textures there;
+   see DRIVER QUIRK above).
+4. Shell gotchas when verifying: keep the whole Xvfb session inside one command (it dies
    with the shell otherwise), and never end a `sed && cmake && ...` chain with `&` (the
    whole chain backgrounds and the demo races the rebuild) — use `;` to isolate.
+   Stale demo instances pin VRAM (ErrorOutOfDeviceMemory on the next run): start with
+   `pkill -x dirt_pad_demo`.

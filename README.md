@@ -60,6 +60,10 @@ Edit `TerrainConfig` and rebuild, e.g.:
   `generation.octaves`, `generation.warpM`, `generation.ridgeMix` — the
   procedural ground: seed-driven domain-warped fBm (ridgeMix blends toward
   ridged crests). Same seed => same world, everywhere
+- `rockSlope`, `rockBlend` — where rock takes over from dirt (slope = 1 - normalY)
+  and how wide the visual blend band is; `dirt.*` / `rock.*` — per-material
+  albedo knobs. Materials are separate entities: `SplatMap::dominant()` keeps
+  the discrete placement truth for gameplay, `albedoAt()` the baked look
 - `padLengthM`, `padWidthM`, `gridSpacingM` — pad size and mesh density
 - `sunDir`, `sunColor`, `hemiSky`, `hemiGround`, `fogDensity`, `skyColor`
 - `camera.eyeHeightM`, `camera.walkSpeed`, `camera.flySpeed`, `camera.mouseSensitivity`

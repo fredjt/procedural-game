@@ -57,6 +57,7 @@ add_executable(dirt_pad_demo
   src/engine/camera.cpp
   src/terrain/heightfield.cpp
   src/terrain/terrain_mesh.cpp
+  src/terrain/splatmap.cpp
   ${GENERATED_DIR}/terrain_vert_spv.h
   ${GENERATED_DIR}/terrain_frag_spv.h)
 
