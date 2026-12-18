@@ -209,3 +209,31 @@
    (ErrorOutOfDeviceMemory on the next run): start with `pkill -x dirt_pad_demo`.
    The demo's stdout is fully buffered when redirected, so startup printfs only
    appear after exit or via `stdbuf -oL`.
+
+## WORLD SCALE & STREAM SMOOTHING: ✅ DONE (2026-12-18)
+- User report: "map too small? I'm not seeing any chunking" + a ~0.5 s stutter
+  while moving/panning. Both real, both fixed here.
+- Why chunking was invisible: on the 240x160 pad every chunk sat inside the
+  pre-build ring (~270 m) and well inside the 512 m unload radius, so all 40
+  chunks were always built and never evicted — the streamer had nothing to do.
+  Pad grown to 1024x640 (32x20 chunks): ring and unload radius now fit inside
+  the world, so chunks build lazily ahead of travel and evict behind it.
+- The stutter: every LOD flip re-uploaded the chunk by destroying and
+  recreating a VkBuffer + VkDeviceMemory pair (createMappedBuffer always
+  allocated). Replaced with a grow-only, three-slot mapped ring per chunk:
+  a rebuild is one memcpy into slot `revision % 3`. Three slots outlive the
+  in-flight window (drawFrame(F) waits F-2's fence at record, so at sync(F)
+  the other readers of slot F%3 are draw F-3, complete, and draw F, unrecorded).
+  Plus a per-frame build budget (maxChunkBuildsPerFrame = 8, nearest first) so
+  area-in loads and LOD flips never burst inside one frame.
+- Eviction thrash found while verifying: in a 1 km world the frustum reaches
+  past the 512 m unload radius, and evicting was unconditional — visible far
+  chunks rebuild-evict-rebuild forever (8 rebuilds/frame sustained). Eviction
+  now requires !relevant; evicted chunks are only dropped out of view.
+- New env hook DEMO_TURN="degPerSec" (yaw sweep) to exercise eviction
+  headlessly; DEMO_STATS gained an `evicted` per-frame count.
+- Measured: walk pan rebuilt 0-1/frame once warm, slow frames only at startup;
+  turn sweep evicts <=5/frame and rebuilds on re-entry (built 224->321 across
+  the sweep); across-world view builds 259 chunks, 227 at LOD3; ground/aerial
+  captures and a mid-sweep capture continuous (no holes, no torn chunks);
+  two identical-pose runs byte-identical PNGs.

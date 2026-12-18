@@ -37,15 +37,23 @@ int main() {
                     -cfg.padLengthM * 0.5f, -cfg.padWidthM * 0.5f, cfg.gridSpacingM);
         demo::ChunkedTerrain chunks;
         demo::Camera         camera(cfg, heightfield);
+        float camYawRad = 0.0f, camPitchRad = 0.0f;
         if (const char* pose = std::getenv("DEMO_CAM")) {
             // "x z yawDeg pitchDeg [alt]": eye at terrain + alt (default 35)
             // in fly mode, for headless screenshot verification (STATE_NOTE).
             float x, z, yawDeg, pitchDeg, alt = 35.0f;
-            if (std::sscanf(pose, "%f %f %f %f %f", &x, &z, &yawDeg, &pitchDeg, &alt) >= 4)
+            if (std::sscanf(pose, "%f %f %f %f %f", &x, &z, &yawDeg, &pitchDeg, &alt) >= 4) {
+                camYawRad   = yawDeg * float(M_PI) / 180.0f;
+                camPitchRad = pitchDeg * float(M_PI) / 180.0f;
                 camera.debugSetPose({x, heightfield.height(x, z) + alt, z},
-                                    yawDeg * float(M_PI) / 180.0f,
-                                    pitchDeg * float(M_PI) / 180.0f);
+                                    camYawRad, camPitchRad);
+            }
         }
+        float turnRate = 0.0f;
+        if (const char* tr = std::getenv("DEMO_TURN"))
+            // "degPerSec": sweep the heading, for exercising stream eviction
+            // (chunks leave the frustum beyond the unload radius) headlessly.
+            turnRate = std::strtof(tr, nullptr) * float(M_PI) / 180.0f;
         demo::VulkanContext  vulkan;
 
         std::printf("pad          : %.0f x %.0f m\n", cfg.padLengthM, cfg.padWidthM);
@@ -97,6 +105,7 @@ int main() {
             const double now = glfwGetTime();
             const double dt  = std::min(now - lastTime, 0.05); // clamp hitches
             lastTime = now;
+            ++frameNo;
             camera.update(dt, window.input());
             // Consume-then-clear: mouse deltas and key edges are per-frame.
             // Without this the callback accumulator grows forever and the
@@ -117,6 +126,11 @@ int main() {
                      panZ - std::cos(panYaw) * panSpeed * t},
                     panYaw, panPitch);
             }
+            if (turnRate != 0.0f) {
+                camYawRad += turnRate * dt;
+                camera.debugSetPose(camera.position(), camYawRad,
+                                    panActive ? panPitch : camPitchRad);
+            }
 
             const glm::mat4 pj = camera.projectionMatrix(aspect);
             const glm::mat4 vp = camera.viewProjection(aspect);
@@ -124,11 +138,12 @@ int main() {
                           pj[0][0], pj[1][1]);
             vulkan.syncChunks(chunks.drawList(), chunks.released());
 
-            if (demoStats && (++frameNo % 120) == 0) {
+            if (demoStats && (frameNo % 120) == 0) {
                 const auto& st = chunks.stats();
-                std::printf("stats[%5d]  : chunks %d built %d vis %d culled %d rebuilt %d | "
+                std::printf("stats[%5d]  : chunks %d built %d vis %d culled %d rebuilt %d evicted %d | "
                             "lod 0/1/2/3 = %d/%d/%d/%d | drawn %zu verts %zu idx\n",
                             frameNo, st.chunks, st.built, st.visible, st.culled, st.rebuilt,
+                            st.evicted,
                             st.lodCount[0], st.lodCount[1], st.lodCount[2],
                             st.lodCount[3], st.drawnVertices, st.drawnIndices);
             }

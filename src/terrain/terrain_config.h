@@ -20,13 +20,23 @@ struct TerrainConfig {
     // ---- The world: extent and sampling ------------------------------------
     // World extent. Grown from the original ~100x55 pad (user-approved) so
     // biome bands and moisture patches read at world scale, not tile scale.
-    float padLengthM  = 240.0f;   // X extent
-    float padWidthM   = 160.0f;   // Z extent
+    // 1024x640 so the chunk streamer actually streams: the pre-build ring
+    // (~270 m) and the unload radius (512 m) both fit *inside* the world,
+    // so chunks build lazily as you travel and evict behind you. On the old
+    // 240x160 pad every chunk was always built and never evicted, which made
+    // chunking invisible by construction.
+    float padLengthM  = 1024.0f;  // X extent
+    float padWidthM   = 640.0f;   // Z extent
 
     // Mesh sampling density. 0.5m => 481x321 grid ~= 309k triangles.
     // The *surface* smoothness is analytic (the height function is smooth
     // everywhere); spacing only controls how well the mesh follows it.
     float gridSpacingM = 0.5f;
+
+    // Streaming budget: max chunk (re)builds per frame, nearest first. Keeps
+    // LOD flips and area-in loads off the frame-time spike path; the rest
+    // wait a frame behind unconditional skirts, so no hole shows.
+    int maxChunkBuildsPerFrame = 8;
 
     // ---- The hill: compact-support smooth bump at the middle --------------
     // Profile: h(r) = height * smoothstep(1 - (r/radius)^2)

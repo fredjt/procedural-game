@@ -1,7 +1,7 @@
 # Dirt Pad Demo
 
 A deliberately tiny, *Minecraft-alpha-era*-scoped demo with modern rendering:
-a 240 x 160 m procedural world with one smooth hill in the middle, rendered
+a 1024 x 640 m procedural world with one smooth hill in the middle, rendered
 with **Vulkan** as a grid of chunked, per-chunk-LOD heightfield meshes.
 
 The focus is the terrain's **physical makeup / geometry** (generation,
@@ -48,11 +48,13 @@ exactly like a Minecraft spectator. Fly mode is for inspecting the mesh.
 | `src/terrain/chunked_terrain.*`  | Chunked mesh builder: the pad cut into 32 m chunks, each sampling the analytic heightfield at its own LOD (0.5-4 m spacing) with hysteresis, lazy builds, eviction, frustum culling, crack-free LOD skirts and a watertight world-edge skirt |
 | `shaders/terrain.vert/.frag`     | Directional sun + hemisphere ambient + slope-based shading, linear-space lighting, gamma-encoded output, exponential-squared height fog into the sky color |
 
-The world is a grid of 32 m chunks (8 x 5). Every frame picks a LOD per chunk
-by distance (with hysteresis so borders don't flip-flop), builds new chunks
-lazily, evicts far ones, frustum-culls, and re-uploads only changed chunks to
-the GPU. A typical ground-level view draws ~9k vertices instead of the ~158k
-of the single mega-mesh this replaces; see the roadmap below.
+The world is a grid of 32 m chunks (32 x 20 = 640). Every frame picks a LOD per
+chunk by distance (with hysteresis so borders don't flip-flop), builds new
+chunks lazily under a per-frame build budget, evicts far ones, frustum-culls,
+and re-uploads only changed chunks to the GPU (a rebuild is a memcpy into a
+three-slot mapped ring, never a new VkBuffer). A typical view draws ~60-80k
+vertices instead of the ~2.6M of the single mega-mesh this replaces; see the
+roadmap below.
 
 ### Tweaking
 
@@ -72,6 +74,7 @@ Edit `TerrainConfig` and rebuild, e.g.:
   Materials are separate entities: `SplatMap::dominant()` keeps the discrete
   placement truth for gameplay, `albedoAt()` the baked look
 - `padLengthM`, `padWidthM`, `gridSpacingM` — pad size and mesh density
+- `maxChunkBuildsPerFrame` — streaming build budget (nearest first)
 - `sunDir`, `sunColor`, `hemiSky`, `hemiGround`, `fogDensity`, `skyColor`
 - `camera.eyeHeightM`, `camera.walkSpeed`, `camera.flySpeed`, `camera.mouseSensitivity`
 

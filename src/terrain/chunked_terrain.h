@@ -55,6 +55,7 @@ struct ChunkStats {
     size_t drawnIndices  = 0;
     int    lodCount[4] = {0, 0, 0, 0};  // built chunks per lod
     int    rebuilt   = 0;   // chunks whose mesh was rebuilt this frame
+    int    evicted   = 0;   // chunks dropped beyond the stream radius
 };
 
 class ChunkedTerrain {
@@ -75,6 +76,7 @@ private:
         int  lod = -1;              // -1 = not built / evicted
         uint32_t revision = 0;      // bumped on every (re)build
         bool built = false;
+        int  pendingLod = -1;     // lod picked this frame, awaiting build budget
         std::vector<MeshVertex> verts;
         std::vector<uint32_t>   idx;
         glm::vec3 center{0.0f};     // world-space chunk centre (y = terrain)

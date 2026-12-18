@@ -62,17 +62,50 @@ void ChunkedTerrain::update(const HeightField& hf, const SplatMap& splat,
 
     const int lastLod = static_cast<int>(cfg.lodDistanceM.size());  // max lod index
 
-    for (Chunk& c : chunks_) {
+    // Count a built chunk's stats and, if it passes the cull, emit a draw.
+    // Margin 1.0: the true bounding-sphere test. A margin of 0 degenerated
+    // to a point test on the chunk centre and culled chunks whose 32 m
+    // surface still covered the screen (holes that flashed while moving).
+    auto emitDraw = [&](Chunk& c, uint32_t id) {
+        stats_.built++;
+        stats_.lodCount[std::min(c.lod, 3)]++;
+        if (!inFrustum(c, viewProj, projXScale, projYScale, 1.0f)) {
+            stats_.culled++;
+            return;
+        }
+        stats_.visible++;
+        stats_.drawnVertices += c.verts.size();
+        stats_.drawnIndices  += c.idx.size();
+        drawList_.push_back(ChunkGpuRef{id, c.revision, &c.verts, &c.idx});
+    };
+
+    // Pass 1: evict, pick lod, decide relevance. Rebuilds are only *queued*
+    // here; the build budget below spends them nearest-first so a frame never
+    // pays for a burst of mesh builds at once.
+    struct Cand { float dist; uint32_t id; };
+    std::vector<Cand> cands;
+    for (uint32_t i = 0; i < chunks_.size(); ++i) {
+        Chunk& c = chunks_[i];
         const float dist = horizDist(cameraPos, c.center);
 
-        // ---- evict: beyond the stream radius the CPU mesh and its GPU
-        // buffers are dropped; the chunk rebuilds lazily on return.
-        if (c.built && dist > cfg.streamUnloadDistM) {
+        // ---- relevance: inside the frustum (with a margin so turning the
+        // camera doesn't pop) or inside the pre-build ring. Computed before
+        // eviction so a chunk the camera can still see is never evicted: in a
+        // 1 km world the frustum reaches past the stream radius, and evicting
+        // visible chunks made them rebuild-evict-rebuild forever (8 rebuilds
+        // per frame, sustained — a stutter machine).
+        const bool relevant =
+            inFrustum(c, viewProj, projXScale, projYScale, 1.25f) ||
+            dist < cfg.lodDistanceM[static_cast<size_t>(lastLod - 1)] * 1.5f;
+
+        // ---- evict: beyond the stream radius AND not relevant, the CPU mesh
+        // and its GPU buffers are dropped; the chunk rebuilds lazily on return.
+        if (c.built && dist > cfg.streamUnloadDistM && !relevant) {
             c.built = false;
             c.lod = -1;
             c.verts.clear();
             c.idx.clear();
-            released_.push_back(static_cast<uint32_t>(&c - chunks_.data()));
+            released_.push_back(i);
             continue;
         }
 
@@ -89,37 +122,30 @@ void ChunkedTerrain::update(const HeightField& hf, const SplatMap& splat,
             newLod = desired;
         }
 
-        // ---- build when relevant: inside the frustum (with a margin so
-        // turning the camera doesn't pop) or inside the pre-build ring.
-        const bool relevant =
-            inFrustum(c, viewProj, projXScale, projYScale, 1.25f) ||
-            dist < cfg.lodDistanceM[static_cast<size_t>(lastLod - 1)] * 1.5f;
+        // ---- queue a build when relevant.
         if (relevant && (!c.built || newLod != c.lod)) {
-            buildChunk(c, hf, splat, cfg, newLod);
-            c.built = true;
-            c.lod = newLod;
-            c.revision++;
-            stats_.rebuilt++;
+            c.pendingLod = newLod;
+            cands.push_back({dist, i});
+            continue;   // not drawn this frame: mesh is about to change
         }
 
-        if (!c.built) continue;
-        stats_.built++;
-        stats_.lodCount[std::min(c.lod, 3)]++;
+        if (c.built) emitDraw(c, i);
+    }
+    stats_.evicted = static_cast<int>(released_.size());
 
-        // Margin 1.0: the true bounding-sphere test. A margin of 0 degenerated
-        // to a point test on the chunk centre and culled chunks whose 32 m
-        // surface still covered the screen (holes that flashed while moving).
-        if (!inFrustum(c, viewProj, projXScale, projYScale, 1.0f)) {
-            stats_.culled++;
-            continue;
-        }
-
-        stats_.visible++;
-        stats_.drawnVertices += c.verts.size();
-        stats_.drawnIndices  += c.idx.size();
-        drawList_.push_back(ChunkGpuRef{
-            static_cast<uint32_t>(&c - chunks_.data()), c.revision,
-            &c.verts, &c.idx});
+    // Pass 2: spend the per-frame build budget, nearest chunk first.
+    std::sort(cands.begin(), cands.end(),
+              [](const Cand& a, const Cand& b) { return a.dist < b.dist; });
+    const size_t budget = std::min(cands.size(),
+                                   static_cast<size_t>(cfg.maxChunkBuildsPerFrame));
+    for (size_t i = 0; i < budget; ++i) {
+        Chunk& c = chunks_[cands[i].id];
+        buildChunk(c, hf, splat, cfg, c.pendingLod);
+        c.built = true;
+        c.lod = c.pendingLod;
+        c.revision++;
+        stats_.rebuilt++;
+        emitDraw(c, cands[i].id);
     }
 }
 

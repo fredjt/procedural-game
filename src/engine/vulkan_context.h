@@ -49,14 +49,24 @@ private:
     static constexpr uint32_t kFramesInFlight = 2;
 
     // --- terrain geometry: one GPU buffer pair per chunk, created lazily ---
+    // Three mapped slots per chunk, addressed by `revision % kChunkSlots`.
+    // A chunk rebuild memcpys into its slot instead of allocating a new
+    // VkBuffer + VkDeviceMemory (the old per-revision allocation churn was a
+    // frame-time hitch at every LOD flip). Three slots outlive the in-flight
+    // window: when sync(F) writes slot F%3, the other readers of that slot are
+    // draw F-3 (its fence was waited at record of F-1, so it is complete) and
+    // draw F (not recorded yet).
+    static constexpr uint32_t kChunkSlots = 3;
     struct GpuChunk {
-        vk::Buffer       vtx = VK_NULL_HANDLE;
+        vk::Buffer       vtx[kChunkSlots] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+        vk::Buffer       idx[kChunkSlots] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
         vk::DeviceMemory vtxMem{};
         void*            vtxMapped = nullptr;
-        vk::Buffer       idx = VK_NULL_HANDLE;
         vk::DeviceMemory idxMem{};
         void*            idxMapped = nullptr;
-        uint32_t         indexCount = 0;
+        size_t           vtxSlotCap = 0;  // bytes per vtx slot (grow-only)
+        size_t           idxSlotCap = 0;
+        uint32_t         indexCount[kChunkSlots] = {0, 0, 0};
         uint32_t         revision   = 0;  // last CPU revision uploaded
     };
     struct PendingChunk { GpuChunk g; uint64_t dueFrame = 0; };
@@ -84,6 +94,9 @@ private:
     void recreateSwapChain(uint32_t width, uint32_t height);
     void recordCommandBuffer(uint32_t imageIndex, const glm::vec3& clearSrgb);
     void freeChunkGpu(GpuChunk& g);
+    void allocHostMemory(size_t size, vk::DeviceMemory& mem, void*& mapped) const;
+    vk::Buffer createBoundBuffer(vk::DeviceMemory mem, size_t offset, size_t size,
+                                 vk::BufferUsageFlagBits usage) const;
 
     // --- helpers ---
     vk::Buffer createMappedBuffer(size_t size, vk::BufferUsageFlagBits usage,

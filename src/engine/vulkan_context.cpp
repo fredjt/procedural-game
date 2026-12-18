@@ -757,13 +757,39 @@ void VulkanContext::createSyncObjects() {
 // Chunk GPU sync
 // ---------------------------------------------------------------------------
 void VulkanContext::freeChunkGpu(GpuChunk& g) {
-    if (!isNull(g.vtx)) device_.destroyBuffer(g.vtx);
+    for (uint32_t s = 0; s < kChunkSlots; ++s) {
+        if (!isNull(g.vtx[s])) device_.destroyBuffer(g.vtx[s]);
+        if (!isNull(g.idx[s])) device_.destroyBuffer(g.idx[s]);
+    }
     if (g.vtxMapped) device_.unmapMemory(g.vtxMem);
     if (!isNull(g.vtxMem)) device_.freeMemory(g.vtxMem);
-    if (!isNull(g.idx)) device_.destroyBuffer(g.idx);
     if (g.idxMapped) device_.unmapMemory(g.idxMem);
     if (!isNull(g.idxMem)) device_.freeMemory(g.idxMem);
     g = GpuChunk{};
+}
+
+void VulkanContext::allocHostMemory(size_t size, vk::DeviceMemory& mem,
+                                    void*& mapped) const {
+    // No buffer to ask for requirements: accept any host-coherent type.
+    vk::MemoryAllocateInfo mai{};
+    mai.allocationSize  = size;
+    mai.memoryTypeIndex = findMemoryType(0xFFFFFFFFu,
+                                         vk::MemoryPropertyFlagBits::eHostVisible
+                                       | vk::MemoryPropertyFlagBits::eHostCoherent);
+    mem    = device_.allocateMemory(mai);
+    mapped = device_.mapMemory(mem, 0, size);
+}
+
+vk::Buffer VulkanContext::createBoundBuffer(vk::DeviceMemory mem, size_t offset,
+                                            size_t size,
+                                            vk::BufferUsageFlagBits usage) const {
+    vk::BufferCreateInfo bci{};
+    bci.size        = size;
+    bci.usage       = usage;
+    bci.sharingMode = vk::SharingMode::eExclusive;
+    vk::Buffer buffer = device_.createBuffer(bci);
+    device_.bindBufferMemory(buffer, mem, offset);
+    return buffer;
 }
 
 void VulkanContext::syncChunks(const std::vector<ChunkGpuRef>& refs,
@@ -786,7 +812,7 @@ void VulkanContext::syncChunks(const std::vector<ChunkGpuRef>& refs,
     // freed at sync(N+2) could still be read by frame N's in-flight draw.
     // sync(N+3) runs after drawFrame(N+2)'s fence wait: frame N is complete.
     for (const uint32_t id : releasedIds) {
-        if (id < gpuChunks_.size() && !isNull(gpuChunks_[id].vtx)) {
+        if (id < gpuChunks_.size() && !isNull(gpuChunks_[id].vtx[0])) {
             pendingChunks_.push_back({gpuChunks_[id], chunkFrame_ + 3});
             gpuChunks_[id] = GpuChunk{};
         }
@@ -798,24 +824,42 @@ void VulkanContext::syncChunks(const std::vector<ChunkGpuRef>& refs,
         if (ref.id >= gpuChunks_.size()) gpuChunks_.resize(ref.id + 1);
         GpuChunk& g = gpuChunks_[ref.id];
 
-        if (isNull(g.vtx) || g.revision != ref.revision) {
-            if (!isNull(g.vtx)) {
-                // Old buffers may still be referenced by in-flight frames:
-                // retire them three frames out (see the eviction note above),
-                // then build the new ones.
-                pendingChunks_.push_back({g, chunkFrame_ + 3});
-                g = GpuChunk{};
-            }
+        if (g.revision != ref.revision) {
             const size_t vbytes = ref.vertices->size() * sizeof(MeshVertex);
-            g.vtx = createMappedBuffer(vbytes, vk::BufferUsageFlagBits::eVertexBuffer,
-                                       ref.vertices->data(), g.vtxMem, g.vtxMapped);
             const size_t ibytes = ref.indices->size() * sizeof(uint32_t);
-            g.idx = createMappedBuffer(ibytes, vk::BufferUsageFlagBits::eIndexBuffer,
-                                       ref.indices->data(), g.idxMem, g.idxMapped);
-            g.indexCount = static_cast<uint32_t>(ref.indices->size());
-            g.revision   = ref.revision;
+            const uint32_t slot = ref.revision % kChunkSlots;
+            // Grow-only: reallocate the three-slot mapping only when a finer
+            // LOD outgrows the current capacity (a chunk usually grows once,
+            // coarse -> fine, as the camera approaches, then stays).
+            if (isNull(g.vtx[0]) || vbytes > g.vtxSlotCap || ibytes > g.idxSlotCap) {
+                if (!isNull(g.vtx[0])) {
+                    // Old buffers may still be referenced by in-flight frames:
+                    // retire them three frames out (see the eviction note above).
+                    pendingChunks_.push_back({g, chunkFrame_ + 3});
+                    g = GpuChunk{};
+                }
+                g.vtxSlotCap = vbytes;
+                g.idxSlotCap = ibytes;
+                allocHostMemory(g.vtxSlotCap * kChunkSlots, g.vtxMem, g.vtxMapped);
+                allocHostMemory(g.idxSlotCap * kChunkSlots, g.idxMem, g.idxMapped);
+                for (uint32_t s = 0; s < kChunkSlots; ++s) {
+                    g.vtx[s] = createBoundBuffer(g.vtxMem, s * g.vtxSlotCap,
+                                                 g.vtxSlotCap, vk::BufferUsageFlagBits::eVertexBuffer);
+                    g.idx[s] = createBoundBuffer(g.idxMem, s * g.idxSlotCap,
+                                                 g.idxSlotCap, vk::BufferUsageFlagBits::eIndexBuffer);
+                }
+            }
+            // Write this revision's mesh into its slot. No VkBuffer or
+            // VkDeviceMemory is created or freed here: a rebuild is one memcpy.
+            std::memcpy(static_cast<char*>(g.vtxMapped) + slot * g.vtxSlotCap,
+                        ref.vertices->data(), vbytes);
+            std::memcpy(static_cast<char*>(g.idxMapped) + slot * g.idxSlotCap,
+                        ref.indices->data(), ibytes);
+            g.indexCount[slot] = static_cast<uint32_t>(ref.indices->size());
+            g.revision         = ref.revision;
         }
-        drawList_.push_back(DrawItem{g.vtx, g.idx, g.indexCount});
+        const uint32_t slot = ref.revision % kChunkSlots;
+        drawList_.push_back(DrawItem{g.vtx[slot], g.idx[slot], g.indexCount[slot]});
     }
 }
 
