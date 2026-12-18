@@ -3,3 +3,8 @@ build/
 unsloth-tmp/
 .cache/
 .local/
+
+# Headless verification captures and scratch dirs: diagnostics only, never
+# project content (an earlier `git add -A` swept them in; untracked again).
+*.png
+tmpdiag/
