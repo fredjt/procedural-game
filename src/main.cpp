@@ -74,6 +74,21 @@ int main() {
         vulkan.init(window, cfg);
 
         const bool demoStats = std::getenv("DEMO_STATS") != nullptr;
+        // "x0 z0 yawDeg pitchDeg alt speedMPerS": straight-line fly-through
+        // for headless streaming verification (STATE_NOTE).
+        bool panActive = false;
+        float panX = 0, panZ = 0, panYaw = 0, panPitch = 0, panAlt = 0, panSpeed = 0;
+        if (const char* pan = std::getenv("DEMO_PAN")) {
+            float x, z, yawDeg, pitchDeg, alt, speed;
+            if (std::sscanf(pan, "%f %f %f %f %f %f", &x, &z, &yawDeg, &pitchDeg, &alt, &speed) == 6) {
+                panActive = true;
+                panX = x; panZ = z; panAlt = alt;
+                panYaw   = yawDeg * float(M_PI) / 180.0f;
+                panPitch = pitchDeg * float(M_PI) / 180.0f;
+                panSpeed = speed;
+            }
+        }
+        double panT0 = -1.0;
         int    frameNo = 0;
         double lastTime = glfwGetTime();
         while (!window.shouldClose()) {
@@ -93,6 +108,16 @@ int main() {
             window.getFramebufferSize(w, h);
             const float aspect = (w > 0 && h > 0) ? static_cast<float>(w) / static_cast<float>(h) : 16.0f / 9.0f;
 
+            if (panActive) {
+                if (panT0 < 0) panT0 = now;
+                const float t = float(now - panT0);
+                camera.debugSetPose(
+                    {panX + std::sin(panYaw) * panSpeed * t,
+                     heightfield.height(panX, panZ) + panAlt,
+                     panZ - std::cos(panYaw) * panSpeed * t},
+                    panYaw, panPitch);
+            }
+
             const glm::mat4 pj = camera.projectionMatrix(aspect);
             const glm::mat4 vp = camera.viewProjection(aspect);
             chunks.update(heightfield, splat, cfg, camera.position(), vp,
@@ -101,9 +126,9 @@ int main() {
 
             if (demoStats && (++frameNo % 120) == 0) {
                 const auto& st = chunks.stats();
-                std::printf("stats[%5d]  : chunks %d built %d vis %d culled %d | "
+                std::printf("stats[%5d]  : chunks %d built %d vis %d culled %d rebuilt %d | "
                             "lod 0/1/2/3 = %d/%d/%d/%d | drawn %zu verts %zu idx\n",
-                            frameNo, st.chunks, st.built, st.visible, st.culled,
+                            frameNo, st.chunks, st.built, st.visible, st.culled, st.rebuilt,
                             st.lodCount[0], st.lodCount[1], st.lodCount[2],
                             st.lodCount[3], st.drawnVertices, st.drawnIndices);
             }

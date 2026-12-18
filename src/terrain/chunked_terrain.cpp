@@ -46,8 +46,10 @@ void ChunkedTerrain::update(const HeightField& hf, const SplatMap& splat,
                 const float z1 = std::min(z0 + cfg.chunkSizeM,  cfg.padWidthM  * 0.5f);
                 c.center = {(x0 + x1) * 0.5f, 0.0f, (z0 + z1) * 0.5f};
                 const float hw = (x1 - x0) * 0.5f, hd = (z1 - z0) * 0.5f;
-                // Half diagonal + margin for terrain relief and skirt depth.
-                c.radius = std::sqrt(hw * hw + hd * hd) + 8.0f;
+                // Half diagonal + relief margin + the deepest skirt any
+                // border can grow (world edges), so the bounding sphere is
+                // conservative against the cull.
+                c.radius = std::sqrt(hw * hw + hd * hd) + cfg.skirtDepthM + 4.0f;
             }
         }
         gridReady_ = true;
@@ -97,13 +99,17 @@ void ChunkedTerrain::update(const HeightField& hf, const SplatMap& splat,
             c.built = true;
             c.lod = newLod;
             c.revision++;
+            stats_.rebuilt++;
         }
 
         if (!c.built) continue;
         stats_.built++;
         stats_.lodCount[std::min(c.lod, 3)]++;
 
-        if (!inFrustum(c, viewProj, projXScale, projYScale, 0.0f)) {
+        // Margin 1.0: the true bounding-sphere test. A margin of 0 degenerated
+        // to a point test on the chunk centre and culled chunks whose 32 m
+        // surface still covered the screen (holes that flashed while moving).
+        if (!inFrustum(c, viewProj, projXScale, projYScale, 1.0f)) {
             stats_.culled++;
             continue;
         }
@@ -126,24 +132,34 @@ int ChunkedTerrain::desiredLod(const TerrainConfig& cfg, float dist) const {
 }
 
 // ---------------------------------------------------------------------------
-// Conservative NDC cull: project the bounding-sphere centre, expand the NDC
-// point by the sphere's NDC radius, reject when the expanded box misses.
-// projYScale = projectionMatrix(aspect)[1][1], the vertical NDC scale.
+// Conservative sphere/plane frustum cull (Gribb-Hartmann): extract the six
+// planes from viewProj and reject only when the whole bounding sphere lies
+// outside one of them. A point test on the projected centre mis-culls chunks
+// the eye sits inside or right next to (centre behind the near plane, or NDC
+// centre outside while the 32 m surface still covers the screen) — that read
+// as holes and as chunks flashing in/out while moving.
+// projXScale/projYScale are unused now; kept in the signature for callers.
 // ---------------------------------------------------------------------------
 bool ChunkedTerrain::inFrustum(const Chunk& c, const glm::mat4& viewProj,
-                               float projXScale, float projYScale,
-                               float margin) const {
-    const glm::vec4 clip = viewProj * glm::vec4(c.center, 1.0f);
-    if (clip.w <= 1e-4f) return false;  // behind the eye
-    const float r  = c.radius * margin;
-    const float w  = clip.w;
-    const float sx = clip.x / w, sy = clip.y / w;
-    // NDC radius of the sphere along each axis: radius * (NDC units per
-    // world unit at depth w) = r * P[axis][axis] / w.
-    const float rx = r * projXScale / w;
-    const float ry = r * projYScale / w;
-    return !(sx + rx < -1.0f || sx - rx > 1.0f ||
-             sy + ry < -1.0f || sy - ry > 1.0f);
+                               float, float, float margin) const {
+    const glm::vec4 row0(viewProj[0][0], viewProj[1][0], viewProj[2][0], viewProj[3][0]);
+    const glm::vec4 row1(viewProj[0][1], viewProj[1][1], viewProj[2][1], viewProj[3][1]);
+    const glm::vec4 row2(viewProj[0][2], viewProj[1][2], viewProj[2][2], viewProj[3][2]);
+    const glm::vec4 row3(viewProj[0][3], viewProj[1][3], viewProj[2][3], viewProj[3][3]);
+    const float r = c.radius * margin;
+    const glm::vec4 planes[6] = {
+        row3 + row0, row3 - row0,
+        row3 + row1, row3 - row1,
+        row3 + row2, row3 - row2,
+    };
+    for (const glm::vec4& p : planes) {
+        const glm::vec3 n = glm::vec3(p);
+        const float len = glm::length(n);
+        if (len <= 1e-8f) return true;  // degenerate plane: keep the chunk
+        const float dist = (glm::dot(n, c.center) + p.w) / len;
+        if (dist < -r) return false;  // whole sphere on the outside
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -192,9 +208,13 @@ void ChunkedTerrain::buildChunk(Chunk& c, const HeightField& hf,
     }
 
     // ---- skirts ----
-    // A border edge gets a skirt only when the neighbour across it is
-    // missing or coarser (same-lod neighbours sample the border identically,
-    // so there is no crack to hide). World-border edges get the deep pad
+    // Every interior border gets a shallow skirt, unconditionally: whether a
+    // neighbour is coarser (or built at all) is decided per frame, and a
+    // skirt whose presence depends on neighbour state read at build time goes
+    // stale the moment a neighbour changes lod — cracks that flash while the
+    // camera moves. The shallow wall is hidden under same-lod neighbours
+    // (their surface passes exactly through the border line) and closes any
+    // LOD seam from every viewpoint. World-border edges get the deep pad
     // skirt so the finite world reads as a slab in the void.
     const float dark = cfg.skirtDarkening;
 
@@ -222,36 +242,25 @@ void ChunkedTerrain::buildChunk(Chunk& c, const HeightField& hf,
         c.idx.insert(c.idx.end(), {p0, i0, i1, p0, i1, p1});
     };
 
-    // Neighbour lookup: built lod across this border, -1 when missing.
-    auto neighbourLod = [&](int cx, int cz) -> int {
-        if (cx < 0 || cz < 0 || cx >= countX_ || cz >= countZ_) return -1;
-        const Chunk& n = chunks_[static_cast<size_t>(cz) * countX_ + cx];
-        return n.built ? n.lod : -1;
-    };
-
     // South edge (j = 0), neighbour cz-1, walk +X.
     for (int i = 0; i < ni - 1; ++i) {
-        if (c.cz == 0 || neighbourLod(c.cx, c.cz - 1) > c.lod)
-            emitSkirt(vid(i, 0), vid(i + 1, 0),
-                      c.cz == 0 ? cfg.skirtDepthM : cfg.chunkSkirtM);
+        emitSkirt(vid(i, 0), vid(i + 1, 0),
+                  c.cz == 0 ? cfg.skirtDepthM : cfg.chunkSkirtM);
     }
     // East edge (i = ni-1), neighbour cx+1, walk +Z.
     for (int j = 0; j < nj - 1; ++j) {
-        if (c.cx == countX_ - 1 || neighbourLod(c.cx + 1, c.cz) > c.lod)
-            emitSkirt(vid(ni - 1, j), vid(ni - 1, j + 1),
-                      c.cx == countX_ - 1 ? cfg.skirtDepthM : cfg.chunkSkirtM);
+        emitSkirt(vid(ni - 1, j), vid(ni - 1, j + 1),
+                  c.cx == countX_ - 1 ? cfg.skirtDepthM : cfg.chunkSkirtM);
     }
     // North edge (j = nj-1), neighbour cz+1, walk -X.
     for (int i = ni - 1; i > 0; --i) {
-        if (c.cz == countZ_ - 1 || neighbourLod(c.cx, c.cz + 1) > c.lod)
-            emitSkirt(vid(i, nj - 1), vid(i - 1, nj - 1),
-                      c.cz == countZ_ - 1 ? cfg.skirtDepthM : cfg.chunkSkirtM);
+        emitSkirt(vid(i, nj - 1), vid(i - 1, nj - 1),
+                  c.cz == countZ_ - 1 ? cfg.skirtDepthM : cfg.chunkSkirtM);
     }
     // West edge (i = 0), neighbour cx-1, walk -Z.
     for (int j = nj - 1; j > 0; --j) {
-        if (c.cx == 0 || neighbourLod(c.cx - 1, c.cz) > c.lod)
-            emitSkirt(vid(0, j), vid(0, j - 1),
-                      c.cx == 0 ? cfg.skirtDepthM : cfg.chunkSkirtM);
+        emitSkirt(vid(0, j), vid(0, j - 1),
+                  c.cx == 0 ? cfg.skirtDepthM : cfg.chunkSkirtM);
     }
 
     // Centre y for stats/culling: sample the middle of the chunk.

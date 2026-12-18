@@ -780,10 +780,14 @@ void VulkanContext::syncChunks(const std::vector<ChunkGpuRef>& refs,
         }
     }
 
-    // Evicted chunks: hand their buffers to the pending list (2 frames out).
+    // Evicted chunks: hand their buffers to the pending list. Retire three
+    // frames out, not two: drawFrame(F) waits on frame F-2's fence at RECORD
+    // time, i.e. after this frame's syncChunks — so a buffer retired at N and
+    // freed at sync(N+2) could still be read by frame N's in-flight draw.
+    // sync(N+3) runs after drawFrame(N+2)'s fence wait: frame N is complete.
     for (const uint32_t id : releasedIds) {
         if (id < gpuChunks_.size() && !isNull(gpuChunks_[id].vtx)) {
-            pendingChunks_.push_back({gpuChunks_[id], chunkFrame_ + 2});
+            pendingChunks_.push_back({gpuChunks_[id], chunkFrame_ + 3});
             gpuChunks_[id] = GpuChunk{};
         }
     }
@@ -797,8 +801,9 @@ void VulkanContext::syncChunks(const std::vector<ChunkGpuRef>& refs,
         if (isNull(g.vtx) || g.revision != ref.revision) {
             if (!isNull(g.vtx)) {
                 // Old buffers may still be referenced by in-flight frames:
-                // retire them two frames from now, then build the new ones.
-                pendingChunks_.push_back({g, chunkFrame_ + 2});
+                // retire them three frames out (see the eviction note above),
+                // then build the new ones.
+                pendingChunks_.push_back({g, chunkFrame_ + 3});
                 g = GpuChunk{};
             }
             const size_t vbytes = ref.vertices->size() * sizeof(MeshVertex);

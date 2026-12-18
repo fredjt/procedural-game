@@ -157,20 +157,29 @@
   HeightField at gridSpacingM << lod (0.5 / 1 / 2 / 4 m) with LOD rings at
   40 / 90 / 180 m and a hysteresis band so borders don't flip-flop.
 - Stitching: same-LOD neighbours sample the border identically (no crack exists);
-  where a neighbour is coarser the chunk grows a 2.5 m downward skirt over its
-  border edge (thin shaded line, never a see-through slit). World-border chunks
-  keep the deep 25 m pad skirt so the finite world still reads as a slab.
+  every interior border carries an unconditional 2.5 m downward skirt. A skirt
+  gated on neighbour state read at build time went stale the moment a neighbour
+  changed lod, flashing seams while moving. World-border chunks keep the deep
+  25 m pad skirt so the finite world still reads as a slab.
 - Streaming: chunks build lazily when relevant (frustum with 1.25 margin, or
-  inside the pre-build ring), evict beyond 512 m. Vulkan side keeps one buffer
-  pair per chunk, re-uploads on `revision` change, and frees retired buffers
-  only two frames later so in-flight draws stay safe.
-- Measured: aerial view draws 18,311 verts / 102,144 idx vs 157,601 / 310,400 for
-  the old mega-mesh (-88%); ground-level view 9,349 / 51,456. ~33 of 40 chunks
-  frustum-culled in the aerial view.
-- Verified: zoomed aerial shows no cracks/z-fighting at LOD borders; world-edge
-  skirt intact at ground level; three consecutive runs byte-identical screenshots
-  (determinism preserved). Env hook `DEMO_STATS=1` prints streaming stats every
-  120 frames (chunks/built/vis/culled, LOD histogram, drawn verts/idx).
+  inside the pre-build ring), evict beyond 512 m. Culling is a Gribb-Hartmann
+  sphere/plane test with margin 1.0 on the draw list: a margin-0 point test on
+  the chunk centre culled chunks whose 32 m surface still covered the screen —
+  the holes and in/out flashing while moving. Vulkan side keeps one buffer pair
+  per chunk, re-uploads on `revision` change, and frees retired buffers three
+  frames later: drawFrame(F) waits frame F-2's fence at record time, i.e. after
+  syncChunks, so a +2 retire could free a buffer an in-flight draw still reads.
+- Measured (after the cull fix): ground-level view draws 27,790 verts /
+  145,440 idx vs 157,601 / 310,400 for the old mega-mesh (-53%); a straight-down
+  aerial sees most of the pad, so it saves less: 49,171 / 257,088 (-17%). The
+  earlier -88% aerial figure was an artifact of under-culling (7 of 40 drawn).
+- Verified: in-chunk low eye (the pose that flashed) renders continuous ground;
+  8-10 m/s pan frames clean; rebuilt-per-frame stays 0-1 once warm (no LOD
+  oscillation); two runs byte-identical screenshots. A/B against the pre-fix
+  build shows the aerial haze and central ring are pre-existing terrain/fog
+  character, and the stray mis-culled sliver floating in the void is gone.
+  Env hook `DEMO_STATS=1` prints streaming stats every 120 frames (chunks /
+  built / vis / culled / rebuilt, LOD histogram, drawn verts/idx).
 - Splat albedo is still CPU vertex color baked per chunk build, exactly as before;
   splat *textures* remain future work and now have a natural home (per-chunk UVs).
 
@@ -182,6 +191,8 @@
   it is a test hook — remove or gate it if it ever conflicts with real input work.
 - main.cpp DEMO_STATS=1 printf of ChunkedTerrain stats every 120 frames (same story:
   verification hook, remove or gate before real input work).
+- main.cpp env hook DEMO_PAN="x0 z0 yawDeg pitchDeg alt speedMPerS": straight-line
+  fly-through, same hook family, for headless streaming/flash verification.
 
 ## NEXT STEPS
 1. Remove the debug printf of instance extensions.

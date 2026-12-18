@@ -9,12 +9,13 @@
 // so borders don't flip-flop), build lazily when a chunk first becomes relevant,
 // evict chunks beyond streamUnloadDistM, and frustum-cull against the viewProj.
 //
-// Crack-free stitching (design doc A5, "skirts"): neighbouring chunks that
-// share a border at the SAME lod sample it identically, so no crack exists.
-// Where a neighbour is coarser (or not built yet) the chunk grows a short
-// downward skirt over its border edge, which turns any LOD seam into a thin
-// shaded line instead of a see-through slit. World-border chunks get the deep
-// pad skirt so the finite world still reads as a slab in the void.
+// Crack-free stitching (design doc A5, "skirts"): every interior border grows
+// a short downward skirt, unconditionally — same-lod neighbours sample the
+// border identically so the wall hides under their surface, and where a
+// neighbour is coarser the wall closes any LOD seam from every viewpoint.
+// Making it conditional on neighbour state read at build time went stale as
+// neighbours changed lod (flashing seams while moving). World-border chunks
+// get the deep pad skirt so the finite world still reads as a slab in the void.
 //
 
 #include <cstdint>
@@ -53,6 +54,7 @@ struct ChunkStats {
     size_t drawnVertices = 0;
     size_t drawnIndices  = 0;
     int    lodCount[4] = {0, 0, 0, 0};  // built chunks per lod
+    int    rebuilt   = 0;   // chunks whose mesh was rebuilt this frame
 };
 
 class ChunkedTerrain {
@@ -82,7 +84,9 @@ private:
     void buildChunk(Chunk& c, const HeightField& hf, const SplatMap& splat,
                     const TerrainConfig& cfg, int lod);
     int  desiredLod(const TerrainConfig& cfg, float dist) const;
-    // projXScale/projYScale = projectionMatrix(aspect)[0][0] / [1][1].
+    // Sphere/plane frustum cull (Gribb-Hartmann); the two scale args are
+    // vestigial (a projected-centre point test mis-culled chunks the eye is
+    // inside) but kept so callers are unchanged.
     bool inFrustum(const Chunk& c, const glm::mat4& viewProj,
                    float projXScale, float projYScale, float margin) const;
 
