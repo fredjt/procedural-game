@@ -2,7 +2,7 @@
 //
 // HeightField — the smooth terrain composition.
 //
-// h(x, z) = pad base (0) + hill(x, z) + undulation(x, z) + ...
+// h(x, z) = pad base (0) + hill(x, z) + generated fBm(x, z) + ...
 //
 // Every component is analytically C1-continuous, and normals are derived
 // analytically (central differences of the same function), so the surface is
@@ -31,9 +31,18 @@ public:
     // Same result on every platform (integer hash, no FP nondeterminism).
     static float valueNoise(float x, float z, int seed);
 
+    // Multi-octave fBm built on valueNoise, normalized to [-1, 1].
+    static float fbm(float x, float z, int octaves, float lacunarity,
+                     float gain, int seed);
+
+    // Ridged fBm (crest-heavy): 1 - |noise| per octave, mapped to [-1, 1].
+    static float ridgedFbm(float x, float z, int octaves, float lacunarity,
+                           float gain, int seed);
+
 private:
     float hillComponent(float x, float z) const;
-    float undulationComponent(float x, float z) const;
+    // Seed-driven ground: domain-warped fbm (optionally ridged) per config.
+    float generatedComponent(float x, float z) const;
 
     const TerrainConfig& cfg_;
 };

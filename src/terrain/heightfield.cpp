@@ -45,6 +45,34 @@ float HeightField::valueNoise(float x, float z, int seed) {
     return (ab + (cd - ab) * v) * 2.0f - 1.0f;   // -> [-1, 1]
 }
 
+float HeightField::fbm(float x, float z, int octaves, float lacunarity,
+                       float gain, int seed) {
+    float sum = 0.0f, amp = 1.0f, norm = 0.0f, freq = 1.0f;
+    for (int i = 0; i < octaves; ++i) {
+        sum  += amp * valueNoise(x * freq, z * freq, seed + i * 101);
+        norm += amp;
+        amp  *= gain;
+        freq *= lacunarity;
+    }
+    return norm > 0.0f ? sum / norm : 0.0f;
+}
+
+float HeightField::ridgedFbm(float x, float z, int octaves, float lacunarity,
+                             float gain, int seed) {
+    // Crests where |noise| = 0, trenches where |noise| = 1: r = 1 - |n| in
+    // [0, 1], remapped to [-1, 1]. Sharper than fbm, still C2 per octave.
+    float sum = 0.0f, amp = 1.0f, norm = 0.0f, freq = 1.0f;
+    for (int i = 0; i < octaves; ++i) {
+        const float n = valueNoise(x * freq, z * freq, seed + i * 101);
+        const float r = 1.0f - std::abs(n);          // [0, 1]
+        sum  += amp * (2.0f * r - 1.0f);
+        norm += amp;
+        amp  *= gain;
+        freq *= lacunarity;
+    }
+    return norm > 0.0f ? sum / norm : 0.0f;
+}
+
 float HeightField::hillComponent(float x, float z) const {
     const auto& hill = cfg_.hill;
     const float dx = x - hill.center.x;
@@ -56,17 +84,32 @@ float HeightField::hillComponent(float x, float z) const {
     return hill.heightM * s;
 }
 
-float HeightField::undulationComponent(float x, float z) const {
-    const auto& u = cfg_.undulation;
-    if (u.amplitudeM <= 0.0f) return 0.0f;
-    const float w = u.wavelengthM;
-    return u.amplitudeM * valueNoise(x / w, z / w, u.seed);
+float HeightField::generatedComponent(float x, float z) const {
+    const auto& g = cfg_.generation;
+    if (!g.enabled || g.amplitudeM <= 0.0f) return 0.0f;
+    if (g.octaves < 1) return 0.0f;
+
+    const float w = g.wavelengthM;
+    // Domain warp (design doc A1): displace the sample point by two
+    // low-frequency fbm fields so hills bend around each other instead of
+    // forming concentric blobs. Warp offsets are in meters.
+    const float q1 = fbm(x / w, z / w, 3, 2.0f, 0.5f, g.seed + 7);
+    const float q2 = fbm(x / w + 5.2f, z / w + 1.3f, 3, 2.0f, 0.5f, g.seed + 13);
+    const float wx = x + g.warpM * q1;
+    const float wz = z + g.warpM * q2;
+
+    const float hills  = fbm(wx / w, wz / w, g.octaves, g.lacunarity, g.gain, g.seed);
+    const float n = g.ridgeMix > 0.0f
+        ? hills * (1.0f - g.ridgeMix)
+          + ridgedFbm(wx / w, wz / w, g.octaves, g.lacunarity, g.gain, g.seed + 31) * g.ridgeMix
+        : hills;
+    return g.amplitudeM * n;
 }
 
 float HeightField::height(float x, float z) const {
     // The composition. Add more named components here as the game grows
     // (rivers, terraces, dunes, ...); each stays smooth and analytic.
-    return hillComponent(x, z) + undulationComponent(x, z);
+    return hillComponent(x, z) + generatedComponent(x, z);
 }
 
 void HeightField::normal(float x, float z, glm::vec3& outNormal) const {

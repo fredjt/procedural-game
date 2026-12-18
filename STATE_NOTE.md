@@ -41,8 +41,14 @@
   stale-capture artifact (same build renders fine everywhere else). If a blank-sky frame
   shows up on :0.0, suspect capture timing first, not the resolve path.
 
-## ACTIVE MILESTONE: procedural generation (design doc §3/§9 A, pseudocode §10 A1)
-- [ ] seed-driven fBm + domain-warp component in HeightField (in progress)
+## MILESTONE: procedural generation (design doc §3/§9 A, pseudocode §10 A1)
+- [x] seed-driven fBm + domain-warp component (2026-12-17): heightfield.cpp
+  fbm()/ridgedFbm()/generatedComponent(), cfg generation{enabled,seed,wavelengthM,
+  amplitudeM,octaves,lacunarity,gain,warpM,ridgeMix} (replaces old undulation).
+  Verified on Xvfb :99: same seed => byte-identical captures (md5 match),
+  seed 777 => different world, enabled=false => flat-pad baseline.
+  Captures: unsloth-tmp/gen_{a,b,off}.png (a=seed 1337 on, b=777, off=disabled).
+- [ ] ridgeMix is plumbed but defaults to 0 (smooth hills); try 0.5-1.0 for crests
 - [ ] after that: chunk manager/streaming when the world outgrows one pad
 - Later, per design doc + user: erosion (E) as generation brain; the big
   land/biome/materials pass (user deferred materials: rock-in-sand must be separate
@@ -108,6 +114,8 @@
 - vulkan_context.cpp glfwCreateWindowSurface: glfwGetError message (keep — good error handling).
 
 ## NEXT STEPS
-1. Finish the generation milestone (fBm + domain warp + seed), verify determinism + screenshots.
-2. Remove the debug printf of instance extensions.
-3. Then pick with the user: chunking/streaming, or the land/biome/materials pass.
+1. Remove the debug printf of instance extensions.
+2. Then pick with the user: chunking/streaming, or the land/biome/materials pass.
+3. Shell gotchas when verifying: keep the whole Xvfb session inside one command (it dies
+   with the shell otherwise), and never end a `sed && cmake && ...` chain with `&` (the
+   whole chain backgrounds and the demo races the rebuild) — use `;` to isolate.

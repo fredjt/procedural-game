@@ -55,11 +55,14 @@ step once terrain generation arrives (see roadmap below).
 
 Edit `TerrainConfig` and rebuild, e.g.:
 
-- `hillHeight`, `hillRadius`, `hillFlatness` — the middle hill
-- `noiseAmplitude`, `noiseFrequency`, `noiseOctaves` — dirt undulation
-- `padWidth`, `padDepth`, `gridNX`, `gridNZ` — pad size and mesh density
+- `hill.heightM`, `hill.radiusM`, `hill.center` — the middle hill
+- `generation.seed`, `generation.amplitudeM`, `generation.wavelengthM`,
+  `generation.octaves`, `generation.warpM`, `generation.ridgeMix` — the
+  procedural ground: seed-driven domain-warped fBm (ridgeMix blends toward
+  ridged crests). Same seed => same world, everywhere
+- `padLengthM`, `padWidthM`, `gridSpacingM` — pad size and mesh density
 - `sunDir`, `sunColor`, `hemiSky`, `hemiGround`, `fogDensity`, `skyColor`
-- `cameraSpeed`, `eyeHeight`, `startX/startZ`
+- `camera.eyeHeightM`, `camera.walkSpeed`, `camera.flySpeed`, `camera.mouseSensitivity`
 
 The mesh is regenerated on every run, so iteration is instant.
 

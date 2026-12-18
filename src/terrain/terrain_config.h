@@ -3,7 +3,7 @@
 // terrain_config.h — the single knob panel for the demo.
 //
 // The terrain is *composed*: the final surface is a sum of smooth, named
-// components (flat pad + hill + undulation + ...). Everything here is in
+// components (flat pad + hill + generated fBm + ...). Everything here is in
 // meters unless noted. Tweak these numbers, rebuild, and the whole world
 // updates — this file is the "physical makeup" of the terrain.
 //
@@ -37,16 +37,24 @@ struct TerrainConfig {
     };
     Hill hill;
 
-    // ---- Gentle undulation of the whole pad -------------------------------
-    // Smooth value noise (quintic-interpolated lattice, C2). Shows off how
-    // smooth the composition is without lighting tricks. Set amplitudeM = 0
-    // for a perfectly flat pad.
-    struct Undulation {
-        float amplitudeM  = 0.10f;
-        float wavelengthM = 13.0f;
+    // ---- Procedural ground: seed-driven fBm + domain warp ------------------
+    // Design doc Approach A (pseudocode A1), scaled to the pad: two low-
+    // frequency fbm fields warp the sample point, then fbm (or ridged fbm,
+    // ridgeMix) adds the hills. Quintic-lattice value noise => C2 smooth;
+    // integer hash => the same seed builds the same world on every platform.
+    // amplitudeM = 0 (or enabled = false) => perfectly flat pad.
+    struct Generation {
+        bool  enabled     = true;
         int   seed        = 1337;
+        float wavelengthM = 26.0f;   // base feature size (m)
+        float amplitudeM  = 2.0f;    // hill amplitude (m)
+        int   octaves     = 5;       // fbm octaves
+        float lacunarity  = 2.0f;    // frequency multiplier per octave
+        float gain        = 0.5f;    // amplitude multiplier per octave
+        float warpM       = 6.0f;    // domain-warp displacement (m)
+        float ridgeMix    = 0.0f;    // 0 = smooth fbm hills, 1 = ridged crests
     };
-    Undulation undulation;
+    Generation generation;
 
     // ---- Dirt appearance ---------------------------------------------------
     // Base albedo is linear-space; the fragment shader applies gamma.
