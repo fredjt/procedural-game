@@ -55,6 +55,7 @@ add_executable(dirt_pad_demo
   src/engine/platform_window.cpp
   src/engine/vulkan_context.cpp
   src/engine/camera.cpp
+  src/engine/player.cpp
   src/terrain/heightfield.cpp
   src/terrain/chunked_terrain.cpp
   src/terrain/splatmap.cpp

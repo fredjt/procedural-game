@@ -130,8 +130,10 @@
 - RenderPass: color B8G8R8A8Unorm (or surface format) + D32Sfloat depth, clear color = gamma(skyColor)
   (pow 1/2.2 applied in drawFrame since swapchain is UNORM).
 
-## CONTROLS (implemented): WASD move, mouse look (click to grab), Space/Ctrl or Shift down?,
-  F toggle walk/fly, Esc release mouse. Walk mode sticks to heightfield at eye height 1.62m.
+## CONTROLS (implemented): WASD walk (Shift run), mouse look (click to grab),
+  Space jump (walk) / rise (fly), Shift down (fly), F toggle walk/fly,
+  Esc release mouse. Walk is physical: gravity, jump, step/slope gates (see
+  PLAYER ENTITY below); camera is a pure view riding the player's eye.
 
 ## BIOMES & WORLD SCALE: ✅ DONE (2026-12-18)
 - World grown 100x55 -> 240x160 m (user-approved expansion) so biome patches read at
@@ -186,13 +188,17 @@
 ## DEBUG LEFT IN CODE (remove later):
 - vulkan_context.cpp createInstanceAndSurface: printf of instance extensions.
 - vulkan_context.cpp glfwCreateWindowSurface: glfwGetError message (keep — good error handling).
-- Camera::debugSetPose + main.cpp env hook DEMO_CAM="x z yawDeg pitchDeg [alt]": places the
-  eye for headless screenshot verification (aerial biome checks). Small and harmless, but
-  it is a test hook — remove or gate it if it ever conflicts with real input work.
-- main.cpp DEMO_STATS=1 printf of ChunkedTerrain stats every 120 frames (same story:
-  verification hook, remove or gate before real input work).
-- main.cpp env hook DEMO_PAN="x0 z0 yawDeg pitchDeg alt speedMPerS": straight-line
-  fly-through, same hook family, for headless streaming/flash verification.
+- main.cpp env hooks, all verification-only and all now driving the PLAYER
+  (single source of truth for pose), gated by their env var:
+  - DEMO_CAM="x z yawDeg pitchDeg [alt]": place the eye; alt at ~eye height
+    => walk mode (feet on ground), higher => fly. Headless screenshots.
+  - DEMO_PAN="x0 z0 yawDeg pitchDeg alt speedMPerS": straight-line fly-through
+    for headless streaming/flash verification.
+  - DEMO_TURN="degPerSec": sweep heading to exercise stream eviction.
+  - DEMO_HOLD="w,s,a,d,space,shift": keys held down, for headless walk/jump
+    physics verification (comma-padded match so "s" never hits "space").
+  - DEMO_STATS=1 (period DEMO_STATS_EVERY frames, default 120): chunk + player
+    state printf. Remove or gate all of these before shipping input work.
 
 ## NEXT STEPS
 1. Remove the debug printf of instance extensions.
@@ -209,6 +215,24 @@
    (ErrorOutOfDeviceMemory on the next run): start with `pkill -x dirt_pad_demo`.
    The demo's stdout is fully buffered when redirected, so startup printfs only
    appear after exit or via `stdbuf -oL`.
+
+## PLAYER ENTITY & CONTROLS: ✅ DONE (2026-12-18)
+- `src/engine/player.{h,cpp}`: body = feet pos + velocity + grounded + fly.
+  Walk: gravity, Space jump (edge-triggered), per-axis grounded steps that
+  snap onto rises <= stepUpM, slide along walls/too-steep ground
+  (> maxSlopeDeg via heightfield normal), step off cliffs (> stepDownM);
+  Shift runs; walk stays on the pad (+3 m margin). Fly (F): free move, min
+  clearance 0.5 m over terrain. Pad clamp doubles as the world wall.
+- `camera.{h,cpp}` slimmed to a pure view (eye + yaw/pitch + matrices,
+  `setPose`); main feeds it from `player.eye()` each frame. Config: the old
+  camera eye/walk/fly/sensitivity knobs moved into a `player` struct; camera
+  keeps fov/near/far only.
+- Verification: headless walk climbs the hill (y 0.58 -> 7.05 over z 24 -> -1,
+  grounded throughout); jump arc observed (air y 1.40 -> land 0.58) with
+  DEMO_STATS_EVERY=10; eye-level capture (DEMO_CAM alt 1.62) frames the
+  horizon at face height; DEMO_PAN sweep still rebuilds/evicts cleanly,
+  0 device errors. Gotcha hit and fixed: glm vec3 is [x,y,z], so the
+  grounded-step axis loop must step {0, 2} — stepping {0, 1} moved nothing.
 
 ## WORLD SCALE & STREAM SMOOTHING: ✅ DONE (2026-12-18)
 - User report: "map too small? I'm not seeing any chunking" + a ~0.5 s stutter

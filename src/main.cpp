@@ -15,6 +15,7 @@
 #include <glm/glm.hpp>
 
 #include "engine/camera.h"
+#include "engine/player.h"
 #include "engine/platform_window.h"
 #include "engine/scene.h"
 #include "engine/vulkan_context.h"
@@ -36,7 +37,8 @@ int main() {
                     static_cast<int>(std::lround(cfg.padWidthM  / cfg.gridSpacingM)) + 1,
                     -cfg.padLengthM * 0.5f, -cfg.padWidthM * 0.5f, cfg.gridSpacingM);
         demo::ChunkedTerrain chunks;
-        demo::Camera         camera(cfg, heightfield);
+        demo::Player         player(cfg, heightfield);
+        demo::Camera         camera(cfg);
         float camYawRad = 0.0f, camPitchRad = 0.0f;
         if (const char* pose = std::getenv("DEMO_CAM")) {
             // "x z yawDeg pitchDeg [alt]": eye at terrain + alt (default 35)
@@ -45,8 +47,11 @@ int main() {
             if (std::sscanf(pose, "%f %f %f %f %f", &x, &z, &yawDeg, &pitchDeg, &alt) >= 4) {
                 camYawRad   = yawDeg * float(M_PI) / 180.0f;
                 camPitchRad = pitchDeg * float(M_PI) / 180.0f;
-                camera.debugSetPose({x, heightfield.height(x, z) + alt, z},
-                                    camYawRad, camPitchRad);
+                // alt at or near eye height => walk mode (feet on the ground);
+                // anything higher => fly, for aerial verification shots.
+                player.debugSetEye({x, heightfield.height(x, z) + alt, z},
+                                   camYawRad, camPitchRad,
+                                   alt > cfg.player.eyeHeightM + 0.5f);
             }
         }
         float turnRate = 0.0f;
@@ -54,6 +59,19 @@ int main() {
             // "degPerSec": sweep the heading, for exercising stream eviction
             // (chunks leave the frustum beyond the unload radius) headlessly.
             turnRate = std::strtof(tr, nullptr) * float(M_PI) / 180.0f;
+        bool holdF = false, holdB = false, holdL = false, holdR = false,
+             holdU = false, holdD = false;
+        if (const char* hold = std::getenv("DEMO_HOLD")) {
+            // "w,space,shift": keys held down, for headless walk/jump
+            // verification (STATE_NOTE). Comma-padded so "s" never matches
+            // inside "space".
+            const std::string padded = "," + std::string(hold) + ",";
+            const auto has = [&](const char* tok) {
+                return padded.find("," + std::string(tok) + ",") != std::string::npos;
+            };
+            holdF = has("w"); holdB = has("s"); holdL = has("a"); holdR = has("d");
+            holdU = has("space"); holdD = has("shift");
+        }
         demo::VulkanContext  vulkan;
 
         std::printf("pad          : %.0f x %.0f m\n", cfg.padLengthM, cfg.padWidthM);
@@ -77,11 +95,16 @@ int main() {
                         pct(demo::MAT_ROCK), pct(demo::MAT_SAND),
                         pct(demo::MAT_GRASS), pct(demo::MAT_DIRT), cfg.rockSlope);
         }
-        std::printf("controls     : W A S D move | mouse look | Space/Ctrl up-down | "
-                    "F walk/fly | click to grab mouse | Esc release\n");
+        std::printf("controls     : W A S D move | Shift run | Space jump | mouse look | "
+                    "F walk/fly | in fly: Space/Ctrl up-down | click to grab mouse | Esc release\n");
         vulkan.init(window, cfg);
 
         const bool demoStats = std::getenv("DEMO_STATS") != nullptr;
+        // Stats print period in frames (default 120): shorten it to watch
+        // fast events like the jump arc headlessly (STATE_NOTE).
+        int statsEvery = 120;
+        if (const char* se = std::getenv("DEMO_STATS_EVERY"))
+            statsEvery = std::max(1, std::atoi(se));
         // "x0 z0 yawDeg pitchDeg alt speedMPerS": straight-line fly-through
         // for headless streaming verification (STATE_NOTE).
         bool panActive = false;
@@ -106,7 +129,15 @@ int main() {
             const double dt  = std::min(now - lastTime, 0.05); // clamp hitches
             lastTime = now;
             ++frameNo;
-            camera.update(dt, window.input());
+            demo::InputState in = window.input();
+            if (holdF) in.moveForward  = true;
+            if (holdB) in.moveBackward = true;
+            if (holdL) in.moveLeft     = true;
+            if (holdR) in.moveRight    = true;
+            if (holdU) in.up           = true;
+            if (holdD) in.down         = true;
+            player.update(dt, in);
+            camera.setPose(player.eye(), player.yaw(), player.pitch());
             // Consume-then-clear: mouse deltas and key edges are per-frame.
             // Without this the callback accumulator grows forever and the
             // camera keeps spinning off the last delta (no resistance).
@@ -120,16 +151,16 @@ int main() {
             if (panActive) {
                 if (panT0 < 0) panT0 = now;
                 const float t = float(now - panT0);
-                camera.debugSetPose(
+                player.debugSetEye(
                     {panX + std::sin(panYaw) * panSpeed * t,
                      heightfield.height(panX, panZ) + panAlt,
                      panZ - std::cos(panYaw) * panSpeed * t},
-                    panYaw, panPitch);
+                    panYaw, panPitch, true);
             }
             if (turnRate != 0.0f) {
                 camYawRad += turnRate * dt;
-                camera.debugSetPose(camera.position(), camYawRad,
-                                    panActive ? panPitch : camPitchRad);
+                player.debugSetEye(player.eye(), camYawRad,
+                                   panActive ? panPitch : camPitchRad, true);
             }
 
             const glm::mat4 pj = camera.projectionMatrix(aspect);
@@ -138,14 +169,17 @@ int main() {
                           pj[0][0], pj[1][1]);
             vulkan.syncChunks(chunks.drawList(), chunks.released());
 
-            if (demoStats && (frameNo % 120) == 0) {
+            if (demoStats && (frameNo % statsEvery) == 0) {
                 const auto& st = chunks.stats();
                 std::printf("stats[%5d]  : chunks %d built %d vis %d culled %d rebuilt %d evicted %d | "
-                            "lod 0/1/2/3 = %d/%d/%d/%d | drawn %zu verts %zu idx\n",
+                            "lod 0/1/2/3 = %d/%d/%d/%d | drawn %zu verts %zu idx | "
+                            "pl (%.0f, %.0f) y %.2f %s\n",
                             frameNo, st.chunks, st.built, st.visible, st.culled, st.rebuilt,
                             st.evicted,
                             st.lodCount[0], st.lodCount[1], st.lodCount[2],
-                            st.lodCount[3], st.drawnVertices, st.drawnIndices);
+                            st.lodCount[3], st.drawnVertices, st.drawnIndices,
+                            player.pos().x, player.pos().z, player.pos().y,
+                            player.fly() ? "fly" : (player.grounded() ? "ground" : "air"));
             }
 
             scene.viewProj  = vp;

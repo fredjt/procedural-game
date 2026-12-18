@@ -1,44 +1,35 @@
 #pragma once
 //
-// Camera — the most primitive "player": an eye that walks the terrain.
+// Camera — a pure view: an eye position plus orientation and the view/proj
+// matrices. The player owns the body (Player); each frame the eye and look
+// are fed in with setPose(). Kept separate so the render path never needs
+// to know about physics, and physics never needs to know about rendering.
 //
-// Walk mode: position sticks to the heightfield at eye height (1.62 m —
-// the Minecraft eye height), WASD moves relative to yaw, mouse turns.
-// Fly mode (F): free movement for inspecting the terrain while tweaking it.
-//
-
 #include <glm/glm.hpp>
 
 namespace demo {
 
 struct TerrainConfig;
-class HeightField;
-struct InputState;
 
 class Camera {
 public:
-    Camera(const TerrainConfig& cfg, const HeightField& hf);
+    explicit Camera(const TerrainConfig& cfg);
 
-    void update(float dt, const InputState& input);
+    // Feed the view from the player each frame (yaw/pitch in radians).
+    void setPose(glm::vec3 eyePos, float yawRad, float pitchRad);
 
     glm::mat4 viewMatrix() const;
     glm::mat4 projectionMatrix(float aspect) const;
     glm::mat4 viewProjection(float aspect) const;
 
-    const glm::vec3& position() const { return position_; }
-
-    // Debug/verification hook: place the eye directly (headless screenshots,
-    // see STATE_NOTE). yaw/pitch in radians; pitch clamped like mouse look.
-    void debugSetPose(glm::vec3 pos, float yawRad, float pitchRad);
+    const glm::vec3& position() const { return eye_; }
 
 private:
     const TerrainConfig& cfg_;
-    const HeightField&   hf_;
 
-    glm::vec3 position_ = {0.0f, 1.62f, 24.0f};  // start near the south edge, facing the hill
+    glm::vec3 eye_   = {0.0f, 1.62f, 24.0f};
     float yaw_   = 0.0f;   // 0 = facing -Z; +yaw turns right (+X)
-    float pitch_ = 0.0f;   // clamped to just under +/-90 deg
-    bool  fly_   = false;
+    float pitch_ = 0.0f;
 };
 
 } // namespace demo

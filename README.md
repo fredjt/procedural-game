@@ -30,10 +30,16 @@ executable is self-contained — this matters for the Android/iOS port later.)
 | Input        | Action                                  |
 |--------------|-----------------------------------------|
 | Mouse        | Look (click window to grab the pointer) |
-| W / A / S / D| Move forward/back/left/right            |
-| Space / Ctrl | Up / down (fly mode)                    |
+| W / A / S / D| Walk, relative to facing                |
+| Shift        | Run on foot; descend in fly mode        |
+| Space        | Jump on foot; rise in fly mode          |
 | F            | Toggle walk (ground-constrained) / fly  |
 | Esc          | Release pointer                          |
+
+Walking is physical: gravity, jump, step-up/step-down snapping onto the
+surface, and slope-gated movement that slides along ground too steep to
+climb (`player.maxSlopeDeg`, `player.stepUpM`). The camera is a pure view
+that rides the player's eye; the player owns body state and physics.
 
 Default mode is **walk**: the camera sits at face height (~1.7 m above the
 terrain) and slides along the surface — including up and over the hill —
@@ -76,7 +82,11 @@ Edit `TerrainConfig` and rebuild, e.g.:
 - `padLengthM`, `padWidthM`, `gridSpacingM` — pad size and mesh density
 - `maxChunkBuildsPerFrame` — streaming build budget (nearest first)
 - `sunDir`, `sunColor`, `hemiSky`, `hemiGround`, `fogDensity`, `skyColor`
-- `camera.eyeHeightM`, `camera.walkSpeed`, `camera.flySpeed`, `camera.mouseSensitivity`
+- `player.eyeHeightM`, `player.walkSpeedMps`, `player.runSpeedMps`,
+  `player.jumpSpeedMps`, `player.gravityMps2`, `player.stepUpM`,
+  `player.stepDownM`, `player.maxSlopeDeg`, `player.flySpeedMps`,
+  `player.mouseSensitivity` — the body: eye height, speeds, jump feel and
+  the walk gates (step sizes, max climbable slope)
 
 The mesh is regenerated on every run, so iteration is instant.
 
@@ -106,5 +116,7 @@ The mesh is regenerated on every run, so iteration is instant.
 4. Surface composition beyond dirt: **done for blending** — slope + moisture
    biome rules (rock/sand/grass/dirt) with smooth albedo transitions;
    splat *textures* are still future.
-5. Player entity + controls, then mobile ports (Android first — Vulkan is
-   native there).
+5. Player entity + controls: **done** — body state (feet/velocity/grounded),
+   gravity, jump, step + slope-gated walking with slide, fly mode; the camera
+   is a pure view riding the player's eye. Mobile ports (Android first —
+   Vulkan is native there) remain.

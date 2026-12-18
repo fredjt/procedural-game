@@ -138,13 +138,24 @@ struct TerrainConfig {
     // ~70% visibility at 100m, ~50% at 200m).
     float fogDensity     = 0.0035f;
 
-    // ---- Camera (the "player", in its most primitive form) ------------------
-    struct Camera {
-        float eyeHeightM      = 1.62f;  // Minecraft-ish eye height
-        float walkSpeed       = 4.317f; // Minecraft walk speed, m/s
-        float flySpeed        = 16.0f;  // debug fly mode (F toggles)
-        float fovDeg          = 70.0f;
+    // ---- Player (the entity; the camera rides its eye) -----------------------
+    struct Player {
+        float eyeHeightM      = 1.62f;  // Minecraft-ish eye height above feet
+        float walkSpeedMps    = 4.317f; // Minecraft walk speed, m/s
+        float runSpeedMps     = 7.0f;   // Shift while walking
+        float jumpSpeedMps    = 6.0f;   // Space impulse while grounded
+        float gravityMps2     = 18.0f;  // gamey gravity
+        float stepUpM         = 0.55f;  // max rise snapped onto while grounded
+        float stepDownM       = 0.75f;  // max drop stayed grounded for
+        float maxSlopeDeg     = 45.0f;  // steeper ground blocks walking (slide)
+        float flySpeedMps     = 16.0f;  // fly mode (F toggles)
         float mouseSensitivity = 0.0022f; // radians per pixel
+    };
+    Player player;
+
+    // ---- Camera (pure view: eye + orientation, matrices) ---------------------
+    struct Camera {
+        float fovDeg          = 70.0f;
         float nearZ           = 0.1f;
         float farZ            = 500.0f;
     };
