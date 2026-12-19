@@ -1,8 +1,9 @@
 # Dirt Pad Demo
 
 A deliberately tiny, *Minecraft-alpha-era*-scoped demo with modern rendering:
-a 1024 x 640 m procedural world with one smooth hill in the middle, rendered
-with **Vulkan** as a grid of chunked, per-chunk-LOD heightfield meshes.
+a 1024 x 640 m procedural world - mountain ranges, mesas and plains from
+seeded fields - rendered with **Vulkan** as a grid of chunked, per-chunk-LOD
+heightfield meshes.
 
 The focus is the terrain's **physical makeup / geometry** (generation,
 composition, smoothing, shading) so it can be tweaked quickly. Ground is
@@ -42,15 +43,15 @@ climb (`player.maxSlopeDeg`, `player.stepUpM`). The camera is a pure view
 that rides the player's eye; the player owns body state and physics.
 
 Default mode is **walk**: the camera sits at face height (~1.7 m above the
-terrain) and slides along the surface — including up and over the hill —
+terrain) and slides along the surface — including up and over the slopes —
 exactly like a Minecraft spectator. Fly mode is for inspecting the mesh.
 
 ## Where the terrain "composition" lives
 
 | File | Role |
 |------|------|
-| `src/terrain/terrain_config.h`   | All knobs: pad size, grid resolution, hill, noise, colors, lighting, camera |
-| `src/terrain/heightfield.*`      | `Heightfield` — the composited elevation function: base dirt plane + smooth hill + smooth noise, all analytically differentiable |
+| `src/terrain/terrain_config.h`   | All knobs: pad size, grid resolution, macro relief, noise, colors, lighting, camera |
+| `src/terrain/heightfield.*`      | `Heightfield` — the composited elevation function: macro relief (ridged ranges + plateau terraces) + domain-warped noise, all analytically differentiable |
 | `src/terrain/chunked_terrain.*`  | Chunked mesh builder: the pad cut into 32 m chunks, each sampling the analytic heightfield at its own LOD (0.5-4 m spacing) with hysteresis, lazy builds, eviction, frustum culling, crack-free LOD skirts and a watertight world-edge skirt |
 | `shaders/terrain.vert/.frag`     | Directional sun + hemisphere ambient + slope-based shading, linear-space lighting, gamma-encoded output, exponential-squared height fog into the sky color |
 
@@ -66,7 +67,11 @@ roadmap below.
 
 Edit `TerrainConfig` and rebuild, e.g.:
 
-- `hill.heightM`, `hill.radiusM`, `hill.center` — the middle hill
+- `macro.heightM`, `macro.maskWavelengthM`, `macro.ridgeWavelengthM`,
+  `macro.sharpness`, `macro.maskPower`, `macro.warpM` — the mountain ranges
+  (ridged crests confined by an orogeny mask); `macro.plateauHeightM`,
+  `macro.plateauWavelengthM`, `macro.plateauTop`, `macro.plateauEdge` — the
+  mesa terraces; `macro.enabled = false` for the old flat pad
 - `generation.seed`, `generation.amplitudeM`, `generation.wavelengthM`,
   `generation.octaves`, `generation.warpM`, `generation.ridgeMix` — the
   procedural ground: seed-driven domain-warped fBm (ridgeMix blends toward
@@ -108,7 +113,8 @@ The mesh is regenerated on every run, so iteration is instant.
 
 ## Roadmap (agreed direction)
 
-1. This demo: static composited pad + hill, walk/fly camera. **done**
+1. This demo: procedural macro relief (ranges, plateaus, plains), walk/fly
+   camera. **done** — pipeline M1 of design doc §13
 2. Terrain generation: value/simplex noise layers -> `Heightfield` sources.
 3. Chunked meshing + LOD + streaming, replacing the single mega-mesh.
    **done** — per-chunk LOD rings (40/90/180 m), skirt-stitched seams,

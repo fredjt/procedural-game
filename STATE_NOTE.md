@@ -202,10 +202,14 @@
 
 ## NEXT STEPS
 1. Remove the debug printf of instance extensions.
-2. Sculpt/delta layer (player-made terrain edits) on top of the generated ground;
-   chunk `revision` + deferred GPU free make this a clean fit (bump revisions,
-   no other plumbing changes).
-3. Splat textures per chunk (re-test the DRIVER QUIRK above with chunk-sized uploads).
+2. M2 hydrology: depression filling + D8 flow accumulation on a coarse grid ->
+   carved channels, lakes and water ribbons as a delta grid over the analytic
+   macro (design doc §13). Then M3 erosion, M4 biomes 2.0, M5 splat+scatter.
+3. Splat textures per chunk (re-test the DRIVER QUIRK above with chunk-sized
+   uploads) is part of M5.
+   Sculpt/delta layer (player-made terrain edits) PARKED until generation is
+   done (user decision 2026-12-18); chunk `revision` + deferred GPU free make
+   it a clean fit when it returns (bump revisions, no other plumbing changes).
 4. Shell gotchas when verifying: keep the whole Xvfb session inside one command (it dies
    with the shell otherwise), and never end a `sed && cmake && ...` chain with `&` (the
    whole chain backgrounds and the demo races the rebuild) — use `;` to isolate. Same
@@ -261,3 +265,38 @@
   the sweep); across-world view builds 259 chunks, 227 at LOD3; ground/aerial
   captures and a mid-sweep capture continuous (no holes, no torn chunks);
   two identical-pose runs byte-identical PNGs.
+
+## MACRO RELIEF (generation pipeline M1): ✅ DONE (2026-12-18)
+- Design doc §13 now holds the agreed pipeline: M1 macro relief -> M2
+  hydrology -> M3 erosion -> M4 biomes 2.0 -> M5 splat textures + scatter.
+  Player interaction/sculpting parked until generation is done (user call).
+- The static analytic hill is RETIRED (`Hill` struct + `hillComponent` gone).
+  New `Macro` config block in `HeightField::macroComponent`: mountain ranges =
+  orogeny mask (slow fbm -> smoothstep(0.25,0.8) floor -> pow(maskPower))
+  times ridged multifractal crests (warpM meander, sharpness pow on [0,1]);
+  plateaus = patch mask times a soft-cliff terrace (smoothstep band) of a slow
+  field. Both non-negative: ranges and mesas rise out of the plains, never
+  dig into them. Everything analytic and C1, so streaming, normals and the
+  player needed no changes.
+- Tuning log (standalone hstat grid stats over the whole world, 4 m grid):
+  first try (maskPower 2.0, plateau 42 m @ top 0.55) gave mean 22.4 m with
+  only 8% plains - mountain skirts and the plateau swell blanket everything.
+  Fixed with the smoothstep mask floor, a plateau patch mask, ridgeWavelength
+  150, heightM 85, sharpness 1.4, plateauEdge 0.16: max 99.8 m, >50 m 8.5%,
+  >20 m 33.7%, <3 m 36.8%, slope >45 deg 6.4% (max 68 deg = mesa cliffs).
+  Material split moved with it: rock 24.1% (was 0.1%), sand 17.7, grass 6.7,
+  dirt 51.5 - steep slopes finally trigger the rock rule.
+- Fog retuned 0.0035 -> 0.0012: the density was tuned for a +-2 m pad; at
+  100 m mountains every range 300-500 m out turned to fog soup.
+- DEMO_CAM semantics re-confirmed the hard way: alt is terrain-relative
+  (eye = height(x,z) + alt) and NEGATIVE pitch looks DOWN (positive = up).
+  Two captures went at sky/void before this was noticed; yaw 0 from the south
+  range faces the off-world void.
+- Verified: hstat numeric stats above; aerial `tmpdiag/m1_wide3.png` (ridge
+  silhouette, rock/dirt/grass zoning); ground `tmpdiag/m1_ground.png` (sand
+  plains -> grass foothill -> rock range: the M1 look); walk regression
+  `tmpdiag/walk_a/b.png` (t=8 s grounded on the plain with the view advanced;
+  the t=3 s frame is mid-stream warmup, ignore).
+- Next: M2 hydrology - priority-flood depression filling + D8 flow
+  accumulation on a coarse grid, carved channel/lake delta over the macro,
+  water as ribbon quads + lake surfaces.

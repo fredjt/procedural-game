@@ -38,17 +38,6 @@ struct TerrainConfig {
     // wait a frame behind unconditional skirts, so no hole shows.
     int maxChunkBuildsPerFrame = 8;
 
-    // ---- The hill: compact-support smooth bump at the middle --------------
-    // Profile: h(r) = height * smoothstep(1 - (r/radius)^2)
-    //   -> peak at center, value AND slope exactly 0 at r = radius,
-    //      so it joins the flat pad with a C1 (visually seamless) transition.
-    struct Hill {
-        glm::vec2 center = {0.0f, 0.0f};
-        float radiusM = 15.0f;
-        float heightM = 7.0f;
-    };
-    Hill hill;
-
     // ---- Procedural ground: seed-driven fBm + domain warp ------------------
     // Design doc Approach A (pseudocode A1), scaled to the pad: two low-
     // frequency fbm fields warp the sample point, then fbm (or ridged fbm,
@@ -67,6 +56,30 @@ struct TerrainConfig {
         float ridgeMix    = 0.0f;    // 0 = smooth fbm hills, 1 = ridged crests
     };
     Generation generation;
+
+    // ---- Macro relief (pipeline M1): ranges, plateaus, plains --------------
+    // Design doc §13. The static analytic hill is retired; features come from
+    // seeded fields with a real amplitude hierarchy so contrast reads as
+    // landscape: ridged multifractal crests confined by a slow orogeny mask,
+    // soft-cliff terraces for mesas, plains left at low amplitude.
+    struct Macro {
+        bool  enabled          = true;
+        // Mountain ranges: orogeny mask * ridged crests.
+        float heightM          = 85.0f;   // peak amplitude above the plains
+        float maskWavelengthM  = 340.0f;  // size of a range patch
+        float ridgeWavelengthM = 150.0f;   // crest spacing inside a range
+        int   octaves          = 5;
+        float sharpness        = 1.4f;    // >1 suppresses weak crests
+        float maskPower        = 2.0f;    // >1 confines ranges to patches
+        float warpM            = 25.0f;   // crest meander displacement
+        // Plateaus / mesas: soft-cliff terrace of a slow field.
+        float plateauHeightM   = 38.0f;
+        float plateauWavelengthM = 220.0f;
+        float plateauTop       = 0.66f;   // field fraction that becomes top
+        float plateauEdge      = 0.16f;   // cliff band width (field units)
+        int   seedOffset       = 101;     // distinct seeds from the plains
+    };
+    Macro macro;
 
     // ---- Surface materials: separate items, not paint -----------------------
     // Each material has its own albedo knobs and (later) its own item identity.
@@ -136,7 +149,7 @@ struct TerrainConfig {
     // exp(-density*dist). Was 0.0075 for the ~100m pad; rescaled for the
     // 240m world so biome patches stay readable past ~100m (0.0035 keeps
     // ~70% visibility at 100m, ~50% at 200m).
-    float fogDensity     = 0.0035f;
+    float fogDensity     = 0.0012f;
 
     // ---- Player (the entity; the camera rides its eye) -----------------------
     struct Player {

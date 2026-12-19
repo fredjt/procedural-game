@@ -2,7 +2,7 @@
 //
 // HeightField — the smooth terrain composition.
 //
-// h(x, z) = pad base (0) + hill(x, z) + generated fBm(x, z) + ...
+// h(x, z) = macro relief (ranges + plateaus) + generated fBm(x, z) + ...
 //
 // Every component is analytically C1-continuous, and normals are derived
 // analytically (central differences of the same function), so the surface is
@@ -40,7 +40,10 @@ public:
                            float gain, int seed);
 
 private:
-    float hillComponent(float x, float z) const;
+    // Macro relief (pipeline M1): ridged crests under a slow orogeny mask,
+    // plus soft-cliff plateau terraces. Non-negative: ranges and mesas rise
+    // out of the plains, they never dig into them.
+    float macroComponent(float x, float z) const;
     // Seed-driven ground: domain-warped fbm (optionally ridged) per config.
     float generatedComponent(float x, float z) const;
 

@@ -715,3 +715,52 @@ If picking three to differentiate a smooth-terrain sandbox:
 
 …and keep **F3 CA caves → SDF patches** as the 3D-editing companion to Approach C,
 with **F13 meshlet pipeline** as the performance backstop if we ever go full-B.
+
+## 13. Generation pipeline v2 (agreed 2026-12-18) — from "noise pad" to landscape
+
+The shipped world is procedural but reads as a flat pad with a bump: ±2 m
+amplitude, uniform character, no hydrology, two-material moisture split, baked
+vertex albedo. §7 named the gap ("the difference between noise terrain and
+landscape terrain is simulation"); this section orders the work into five
+milestones, each shippable and headless-verifiable. Player interaction and
+sculpting stay parked until generation is done.
+
+- **M1 — Macro relief.** Ranges, plateaus, plains with a real amplitude
+  hierarchy: ridged multifractal crests (Musgrave fractal-terrain lineage)
+  masked by a slow orogeny fBm (`maskPower` confines ranges to patches),
+  smooth-abs/soft-cliff terraces for mesas, plains left at low amplitude so
+  contrast does the storytelling. Plains ±2–4 m, foothills 10–30 m, ranges
+  60–120 m. Stays analytic and C¹ so streaming halos, normals and the player
+  are untouched. The static analytic hill is retired: procedural features
+  replace it.
+- **M2 — Hydrology.** Startup pass on a coarse grid (4 m over 1024×640 =
+  256×160): priority-flood depression filling + D8 flow accumulation
+  (O'Callaghan & Band 1984) → drainage tree ranked by accumulation. Carve
+  smooth U/V cross-sections along stream paths (depth/width ∝ accumulation),
+  sediment lobes at mouths; water as quads ribbons along channels plus lake
+  surfaces in filled basins. Stored as a delta grid over the analytic macro
+  (`height = macro + carveDelta`), deterministic, sub-second; chunks,
+  streaming and the player never notice.
+- **M3 — Erosion pass.** Thermal talus on the same grid for scree and softened
+  crests; a light hydraulic particle pass (Nagashima-style machine erosion, or
+  the three methods in dandrino/terrain-erosion-3-ways) only where M2's
+  carving looks synthetic. Canyons fall out here: arid biome + high flow =
+  deep incised meanders, sold by strata banding in rock albedo. GPU erosion
+  (Jako & Balazs, CESCG 2011) is the escape hatch if a CPU bake gets slow.
+- **M4 — Biomes 2.0.** Temperature + moisture from elevation lapse rate,
+  distance-to-water and a slow continentality fBm; Whittaker-style zones:
+  desert, grassland, temperate forest, taiga, alpine/snowcap; beach sand near
+  water, rock on steep slopes (already there). The biome map becomes the mask
+  that drives scatter and albedo.
+- **M5 — Surface detail.** Splat textures per material (tiled detail albedo
+  blended by the same weights — fixes "colored land" at close range), then
+  scatter: Poisson-disk / blue-noise placement (Cook 1986; Bridson 2007 for
+  speed) masked by biome + slope: instanced trees (low-poly or cross-billboards
+  at distance), grass tufts, rocks, desert props, streamed per chunk near the
+  camera with the same revision machinery.
+
+Ordering rationale: M1→M2 change *where* everything else goes; M3 tunes;
+M4 classifies; M5 dresses. M5's scatter reuses M4's masks, so nothing is
+thrown away.
+
+**Status:** M1 landed 2026-12-18 (commit after this section); M2 next.

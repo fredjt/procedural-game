@@ -2,6 +2,7 @@
 
 #include "terrain/terrain_config.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace demo {
@@ -73,15 +74,59 @@ float HeightField::ridgedFbm(float x, float z, int octaves, float lacunarity,
     return norm > 0.0f ? sum / norm : 0.0f;
 }
 
-float HeightField::hillComponent(float x, float z) const {
-    const auto& hill = cfg_.hill;
-    const float dx = x - hill.center.x;
-    const float dz = z - hill.center.y;
-    const float r2 = (dx * dx + dz * dz) / (hill.radiusM * hill.radiusM);
-    if (r2 >= 1.0f) return 0.0f;               // compact support: pad stays flat outside
-    const float t = 1.0f - r2;                 // 1 at center, 0 at rim
-    const float s = t * t * (3.0f - 2.0f * t); // smoothstep: value & slope 0 at rim => C1 seam
-    return hill.heightM * s;
+namespace {
+// smoothstep(a, b, v): value AND slope 0 at both ends => C1 everywhere.
+float smoothstep(float a, float b, float v) {
+    const float t = std::clamp((v - a) / (b - a), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+} // namespace
+
+// Macro relief (design doc §13 M1): everything here is a seeded analytic
+// field, C1-continuous, non-negative, so ranges and mesas rise out of the
+// plains without ever digging into them.
+float HeightField::macroComponent(float x, float z) const {
+    const auto& m = cfg_.macro;
+    if (!m.enabled) return 0.0f;
+    const int s = cfg_.generation.seed + m.seedOffset;
+
+    // ---- Mountain ranges: orogeny mask * ridged crests ----
+    // The mask is a slow fbm remapped to [0,1] and raised to maskPower: only
+    // the high patches let ranges rise, so mountains form in patches.
+    // smoothstep floor: low mask patches are true plains (zero mountains),
+    // so the ranges sit in patches instead of skirting the whole world.
+    float mask = fbm(x / m.maskWavelengthM, z / m.maskWavelengthM,
+                     3, 2.0f, 0.5f, s + 1) * 0.5f + 0.5f;
+    mask = std::pow(smoothstep(0.25f, 0.8f, mask), m.maskPower);
+
+    // Crests meander: warp the ridge sample point by a very slow fbm.
+    const float wq1 = fbm(x / 300.0f, z / 300.0f, 2, 2.0f, 0.5f, s + 3);
+    const float wq2 = fbm(x / 300.0f + 9.1f, z / 300.0f + 4.7f,
+                          2, 2.0f, 0.5f, s + 4);
+    const float crest = ridgedFbm((x + m.warpM * wq1) / m.ridgeWavelengthM,
+                                  (z + m.warpM * wq2) / m.ridgeWavelengthM,
+                                  m.octaves, 2.0f, 0.5f, s + 2);
+    // Sharpen: pow on [0,1] suppresses weak crests, leaving strong ridges.
+    const float c01   = std::clamp((crest + 1.0f) * 0.5f, 0.0f, 1.0f);
+    const float ridge = std::pow(c01, m.sharpness);
+    const float mountains = m.heightM * mask * ridge;
+
+    // ---- Plateaus / mesas: soft-cliff terrace of a slow field ----
+    // base in [0,1]; above plateauTop the field flattens into a top, joined
+    // by a smoothstep cliff band of plateauEdge field units (C1 by
+    // construction: value and slope vanish at both ends of the band).
+    const float base = fbm(x / m.plateauWavelengthM, z / m.plateauWavelengthM,
+                           2, 2.0f, 0.5f, s + 5) * 0.5f + 0.5f;
+    // Patch mask: mesas in patches, not a global swell.
+    const float pmask = fbm(x / (m.plateauWavelengthM * 1.7f),
+                            z / (m.plateauWavelengthM * 1.7f),
+                            2, 2.0f, 0.5f, s + 6) * 0.5f + 0.5f;
+    const float plateau = m.plateauHeightM *
+        smoothstep(0.35f, 0.75f, pmask) *
+        smoothstep(m.plateauTop - m.plateauEdge,
+                   m.plateauTop + m.plateauEdge, base);
+
+    return mountains + plateau;
 }
 
 float HeightField::generatedComponent(float x, float z) const {
@@ -108,8 +153,8 @@ float HeightField::generatedComponent(float x, float z) const {
 
 float HeightField::height(float x, float z) const {
     // The composition. Add more named components here as the game grows
-    // (rivers, terraces, dunes, ...); each stays smooth and analytic.
-    return hillComponent(x, z) + generatedComponent(x, z);
+    // (rivers, canyons, dunes, ...); each stays smooth and analytic.
+    return macroComponent(x, z) + generatedComponent(x, z);
 }
 
 void HeightField::normal(float x, float z, glm::vec3& outNormal) const {

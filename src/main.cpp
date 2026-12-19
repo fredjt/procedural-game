@@ -1,6 +1,6 @@
 //
 // Dirt Pad Demo — Minecraft-alpha-era scope, modern rendering:
-// a procedural dirt world with one smooth hill in the middle, rendered as a
+// a procedural dirt world - ranges, plateaus and plains from seeded fields,
 // chunked, per-chunk-LOD heightfield mesh grid (Vulkan).
 //
 // Scope on purpose: no player entity, no inventory — the terrain itself:
