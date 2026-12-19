@@ -297,9 +297,6 @@
   plains -> grass foothill -> rock range: the M1 look); walk regression
   `tmpdiag/walk_a/b.png` (t=8 s grounded on the plain with the view advanced;
   the t=3 s frame is mid-stream warmup, ignore).
-- Next: M2 hydrology - priority-flood depression filling + D8 flow
-  accumulation on a coarse grid, carved channel/lake delta over the macro,
-  water as ribbon quads + lake surfaces.
 
 ## INFINITE WORLD: ✅ DONE (2026-12-18)
 - The world border is gone. The chunk grid is unbounded: `ChunkedTerrain::update`
