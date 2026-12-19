@@ -764,3 +764,30 @@ M4 classifies; M5 dresses. M5's scatter reuses M4's masks, so nothing is
 thrown away.
 
 **Status:** M1 landed 2026-12-18 (commit after this section); M2 next.
+
+## 14. Infinite world (agreed 2026-12-18) — the border is gone
+
+The finite 1024 x 640 pad survived two milestones only because the chunk
+streamer needed somewhere to stream *to*. With the heightfield, biomes and
+splat rules all being analytic functions of absolute (x, z) under one seed,
+the extent was the only thing making the world finite. Removing it:
+
+- **Chunk grid unbounded.** `ChunkedTerrain` keeps a `(cx, cz) -> id` map and
+  a stable-id chunk vector; each frame it get-or-creates chunks in a
+  rectangle around the camera (1.5x the unload radius, so frustum-visible
+  chunks always exist) and sweeps built chunks beyond it. Relevance, LOD
+  hysteresis, lazy builds and frustum culling are unchanged — they were
+  already position-based.
+- **No world edge.** The deep pad skirt existed only so the finite slab read
+  as a slab in the void; every border now carries the shallow LOD-seam skirt.
+- **SplatMap analytic.** The baked grid was pad-sized; `dominant()`/`albedo()`
+  now evaluate the placement weights per query from the same noise, keeping
+  gameplay placement queries (`materialAt`-style) exact anywhere.
+- **No clamp.** The player walk clamp tied to the pad is deleted; there is
+  nowhere to be clamped *to*.
+
+Determinism is the invariant that makes this safe: every field the world uses
+is a seeded integer-hash function of absolute coordinates, so "where you go"
+builds the same place on every run and every platform. The cost of unbounded
+is only float precision at extreme coordinates (millimetre-scale at 10 km),
+well outside any demo range.

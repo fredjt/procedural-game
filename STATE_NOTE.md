@@ -300,3 +300,26 @@
 - Next: M2 hydrology - priority-flood depression filling + D8 flow
   accumulation on a coarse grid, carved channel/lake delta over the macro,
   water as ribbon quads + lake surfaces.
+
+## INFINITE WORLD: ✅ DONE (2026-12-18)
+- The world border is gone. The chunk grid is unbounded: `ChunkedTerrain::update`
+  get-or-creates chunks in a rectangle around the camera (reach = 1.5x the
+  unload radius, so the frustum never sees a hole) and sweeps built chunks
+  beyond reach+2, so walking, turning and teleporting never leave stale meshes
+  or GPU buffers behind. Chunk ids are stable (counter + (cx,cz) key map), so
+  the Vulkan side's id-keyed buffer pairs keep working unchanged.
+- The deep 25 m world-edge skirt is deleted with the border: every chunk
+  border now carries the same 2.5 m LOD-seam skirt, unconditionally.
+- `SplatMap` is no longer a baked pad-sized grid: `dominant()` / `albedo()`
+  evaluate the slope+moisture placement rules analytically at any world point,
+  same seeded integer-hash noise, so material placement is as unbounded (and
+  as deterministic) as the heightfield. `padLengthM`/`padWidthM`/`skirtDepthM`
+  config knobs deleted; the player's pad clamp deleted with them.
+- Verified: (500, 0) — the old world edge — shows continuous terrain in every
+  direction, no slab edge or void; (4000, -3000), 5 km outside the old pad,
+  renders a full landscape and two identical-pose runs are byte-identical
+  PNGs (md5 match); 20 s walk at spawn shows steady streaming (built ~590,
+  rebuilt 0 in steady state, player crosses the old border line un-clamped).
+- Next: M2 hydrology - priority-flood depression filling + D8 flow
+  accumulation on a coarse grid, carved channel/lake delta over the macro,
+  water as ribbon quads + lake surfaces.

@@ -14,11 +14,15 @@
 // border identically so the wall hides under their surface, and where a
 // neighbour is coarser the wall closes any LOD seam from every viewpoint.
 // Making it conditional on neighbour state read at build time went stale as
-// neighbours changed lod (flashing seams while moving). World-border chunks
-// get the deep pad skirt so the finite world still reads as a slab in the void.
+// neighbours changed lod (flashing seams while moving).
+//
+// The grid is UNBOUNDED: there is no world extent. Chunks are get-or-created
+// in a rectangle around the camera each frame and swept away beyond it, so
+// the world loads where you go and teleports leave nothing stale behind.
 //
 
 #include <cstdint>
+#include <unordered_map>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -72,6 +76,7 @@ public:
 
 private:
     struct Chunk {
+        uint32_t id = 0;      // stable GPU-buffer id
         int  cx = 0, cz = 0;
         int  lod = -1;              // -1 = not built / evicted
         uint32_t revision = 0;      // bumped on every (re)build
@@ -93,11 +98,11 @@ private:
                    float projXScale, float projYScale, float margin) const;
 
     std::vector<Chunk>        chunks_;
+    std::unordered_map<uint64_t, uint32_t> keyToId_;  // (cx,cz) -> id
+    uint32_t                  nextId_ = 0;
     std::vector<ChunkGpuRef>  drawList_;
     std::vector<uint32_t>     released_;
     ChunkStats                stats_{};
-    int                       countX_ = 0, countZ_ = 0;
-    bool                      gridReady_ = false;
 };
 
 } // namespace demo

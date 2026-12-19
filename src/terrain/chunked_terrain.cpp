@@ -31,29 +31,61 @@ void ChunkedTerrain::update(const HeightField& hf, const SplatMap& splat,
                             const TerrainConfig& cfg, const glm::vec3& cameraPos,
                             const glm::mat4& viewProj,
                             float projXScale, float projYScale) {
-    // ---- chunk grid (built once) ----
-    if (!gridReady_) {
-        countX_ = std::max(1, static_cast<int>(std::ceil(cfg.padLengthM / cfg.chunkSizeM)));
-        countZ_ = std::max(1, static_cast<int>(std::ceil(cfg.padWidthM  / cfg.chunkSizeM)));
-        chunks_.assign(static_cast<size_t>(countX_) * countZ_, Chunk{});
-        for (int cz = 0; cz < countZ_; ++cz) {
-            for (int cx = 0; cx < countX_; ++cx) {
-                Chunk& c = chunks_[static_cast<size_t>(cz) * countX_ + cx];
-                c.cx = cx; c.cz = cz;
-                const float x0 = -cfg.padLengthM * 0.5f + cx * cfg.chunkSizeM;
-                const float z0 = -cfg.padWidthM  * 0.5f + cz * cfg.chunkSizeM;
-                const float x1 = std::min(x0 + cfg.chunkSizeM,  cfg.padLengthM * 0.5f);
-                const float z1 = std::min(z0 + cfg.chunkSizeM,  cfg.padWidthM  * 0.5f);
-                c.center = {(x0 + x1) * 0.5f, 0.0f, (z0 + z1) * 0.5f};
-                const float hw = (x1 - x0) * 0.5f, hd = (z1 - z0) * 0.5f;
-                // Half diagonal + relief margin + the deepest skirt any
-                // border can grow (world edges), so the bounding sphere is
-                // conservative against the cull.
-                c.radius = std::sqrt(hw * hw + hd * hd) + cfg.skirtDepthM + 4.0f;
-            }
+    // ---- chunk grid: unbounded, get-or-create around the camera ----
+    // No world extent: chunks exist in a rectangle around the camera (wide
+    // enough to cover the farthest LOD ring and the pre-build ring), and
+    // anything built further away is swept, so walking, turning and
+    // teleporting never leave stale meshes or GPU buffers behind.
+    const int ccx = static_cast<int>(std::floor(cameraPos.x / cfg.chunkSizeM));
+    const int ccz = static_cast<int>(std::floor(cameraPos.z / cfg.chunkSizeM));
+    // 1.5x the unload radius: chunks beyond are swept, but inside it the
+    // frustum may still see them, and a chunk is only ever *built* when
+    // relevant (frustum or pre-build ring), so the wider rectangle costs
+    // nothing but empty structs.
+    const int reach = static_cast<int>(
+        std::ceil(cfg.streamUnloadDistM * 1.5f / cfg.chunkSizeM)) + 1;
+
+    auto getChunk = [&](int cx, int cz) -> Chunk& {
+        const uint64_t key =
+            (static_cast<uint64_t>(static_cast<uint32_t>(cx)) << 32) |
+             static_cast<uint32_t>(cz);
+        const auto it = keyToId_.find(key);
+        if (it != keyToId_.end()) return chunks_[it->second];
+        const uint32_t id = nextId_++;
+        keyToId_.emplace(key, id);
+        chunks_.resize(chunks_.size() + 1);
+        Chunk& c = chunks_[id];
+        c.id = id;
+        c.cx = cx; c.cz = cz;
+        c.center = {(cx + 0.5f) * cfg.chunkSizeM, 0.0f,
+                    (cz + 0.5f) * cfg.chunkSizeM};
+        const float hw = cfg.chunkSizeM * 0.5f;
+        // Half diagonal + relief margin + the LOD-seam skirt, so the
+        // bounding sphere is conservative against the cull.
+        c.radius = std::sqrt(2.0f) * hw + cfg.chunkSkirtM + 4.0f;
+        return c;
+    };
+
+    // Sweep: anything built outside the live rectangle is dropped.
+    for (size_t i = 0; i < chunks_.size(); ++i) {
+        Chunk& c = chunks_[i];
+        if (!c.built) continue;
+        if (std::abs(c.cx - ccx) > reach + 2 ||
+            std::abs(c.cz - ccz) > reach + 2) {
+            c.built = false;
+            c.lod = -1;
+            c.verts.clear();
+            c.idx.clear();
+            released_.push_back(c.id);
         }
-        gridReady_ = true;
     }
+
+    std::vector<uint32_t> live;
+    live.reserve(static_cast<size_t>(2 * reach + 1) *
+                 static_cast<size_t>(2 * reach + 1));
+    for (int cz = ccz - reach; cz <= ccz + reach; ++cz)
+        for (int cx = ccx - reach; cx <= ccx + reach; ++cx)
+            live.push_back(getChunk(cx, cz).id);
 
     drawList_.clear();
     released_.clear();
@@ -84,7 +116,7 @@ void ChunkedTerrain::update(const HeightField& hf, const SplatMap& splat,
     // pays for a burst of mesh builds at once.
     struct Cand { float dist; uint32_t id; };
     std::vector<Cand> cands;
-    for (uint32_t i = 0; i < chunks_.size(); ++i) {
+    for (const uint32_t i : live) {
         Chunk& c = chunks_[i];
         const float dist = horizDist(cameraPos, c.center);
 
@@ -193,10 +225,10 @@ void ChunkedTerrain::buildChunk(Chunk& c, const HeightField& hf,
                                 const SplatMap& splat,
                                 const TerrainConfig& cfg, int lod) {
     const float spacing = cfg.gridSpacingM * static_cast<float>(1u << lod);
-    const float x0 = -cfg.padLengthM * 0.5f + c.cx * cfg.chunkSizeM;
-    const float z0 = -cfg.padWidthM  * 0.5f + c.cz * cfg.chunkSizeM;
-    const float x1 = std::min(x0 + cfg.chunkSizeM,  cfg.padLengthM * 0.5f);
-    const float z1 = std::min(z0 + cfg.chunkSizeM,  cfg.padWidthM  * 0.5f);
+    const float x0 = c.cx * cfg.chunkSizeM;
+    const float z0 = c.cz * cfg.chunkSizeM;
+    const float x1 = x0 + cfg.chunkSizeM;
+    const float z1 = z0 + cfg.chunkSizeM;
 
     const int ni = std::max(2, static_cast<int>(std::lround((x1 - x0) / spacing)) + 1);
     const int nj = std::max(2, static_cast<int>(std::lround((z1 - z0) / spacing)) + 1);
@@ -217,7 +249,7 @@ void ChunkedTerrain::buildChunk(Chunk& c, const HeightField& hf,
             MeshVertex v;
             v.position = {x, hf.height(x, z), z};
             hf.normal(x, z, v.normal);
-            v.color = splat.albedoAt(x, z);
+            v.color = splat.albedo(hf, cfg, x, z);
             c.verts.push_back(v);
         }
     }
@@ -240,8 +272,7 @@ void ChunkedTerrain::buildChunk(Chunk& c, const HeightField& hf,
     // stale the moment a neighbour changes lod — cracks that flash while the
     // camera moves. The shallow wall is hidden under same-lod neighbours
     // (their surface passes exactly through the border line) and closes any
-    // LOD seam from every viewpoint. World-border edges get the deep pad
-    // skirt so the finite world reads as a slab in the void.
+    // LOD seam from every viewpoint.
     const float dark = cfg.skirtDarkening;
 
     auto emitSkirt = [&](uint32_t p0, uint32_t p1, float depth) {
@@ -268,25 +299,23 @@ void ChunkedTerrain::buildChunk(Chunk& c, const HeightField& hf,
         c.idx.insert(c.idx.end(), {p0, i0, i1, p0, i1, p1});
     };
 
+    // Every border of every chunk gets the same shallow skirt: the grid is
+    // unbounded, so there is no "world edge" that deserves a deep one.
     // South edge (j = 0), neighbour cz-1, walk +X.
     for (int i = 0; i < ni - 1; ++i) {
-        emitSkirt(vid(i, 0), vid(i + 1, 0),
-                  c.cz == 0 ? cfg.skirtDepthM : cfg.chunkSkirtM);
+        emitSkirt(vid(i, 0), vid(i + 1, 0), cfg.chunkSkirtM);
     }
     // East edge (i = ni-1), neighbour cx+1, walk +Z.
     for (int j = 0; j < nj - 1; ++j) {
-        emitSkirt(vid(ni - 1, j), vid(ni - 1, j + 1),
-                  c.cx == countX_ - 1 ? cfg.skirtDepthM : cfg.chunkSkirtM);
+        emitSkirt(vid(ni - 1, j), vid(ni - 1, j + 1), cfg.chunkSkirtM);
     }
     // North edge (j = nj-1), neighbour cz+1, walk -X.
     for (int i = ni - 1; i > 0; --i) {
-        emitSkirt(vid(i, nj - 1), vid(i - 1, nj - 1),
-                  c.cz == countZ_ - 1 ? cfg.skirtDepthM : cfg.chunkSkirtM);
+        emitSkirt(vid(i, nj - 1), vid(i - 1, nj - 1), cfg.chunkSkirtM);
     }
     // West edge (i = 0), neighbour cx-1, walk -Z.
     for (int j = nj - 1; j > 0; --j) {
-        emitSkirt(vid(0, j), vid(0, j - 1),
-                  c.cx == 0 ? cfg.skirtDepthM : cfg.chunkSkirtM);
+        emitSkirt(vid(0, j), vid(0, j - 1), cfg.chunkSkirtM);
     }
 
     // Centre y for stats/culling: sample the middle of the chunk.

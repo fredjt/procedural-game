@@ -17,16 +17,13 @@
 namespace demo {
 
 struct TerrainConfig {
-    // ---- The world: extent and sampling ------------------------------------
-    // World extent. Grown from the original ~100x55 pad (user-approved) so
-    // biome bands and moisture patches read at world scale, not tile scale.
-    // 1024x640 so the chunk streamer actually streams: the pre-build ring
-    // (~270 m) and the unload radius (512 m) both fit *inside* the world,
-    // so chunks build lazily as you travel and evict behind you. On the old
-    // 240x160 pad every chunk was always built and never evicted, which made
-    // chunking invisible by construction.
-    float padLengthM  = 1024.0f;  // X extent
-    float padWidthM   = 640.0f;   // Z extent
+    // ---- The world: unbounded ----------------------------------------------
+    // There is no world extent any more: the heightfield is an analytic
+    // function of (x, z) and the chunk grid is get-or-created around the
+    // camera (ChunkedTerrain::update), so the world loads where you go.
+    // Everything that places content (macro relief, biomes, splat rules)
+    // reads the same seeded integer-hash noise at absolute world coordinates,
+    // so any coordinate builds the identical terrain on every platform.
 
     // Mesh sampling density. 0.5m => 481x321 grid ~= 309k triangles.
     // The *surface* smoothness is analytic (the height function is smooth
@@ -125,9 +122,8 @@ struct TerrainConfig {
     };
     Biomes biomes;
 
-    // The pad is a finite slab; a "skirt" hangs the border down so you never
-    // see the cut edge from outside — it reads as a dirt pad in the void.
-    float skirtDepthM    = 25.0f;
+    // Every chunk border grows a shallow downward skirt (chunkSkirtM below)
+    // so LOD seams never show as slits; there is no world edge left to skirt.
     float skirtDarkening = 0.55f;   // multiplier on skirt vertex color
 
     // ---- Chunking & LOD (replaces the old single mega-mesh) -------------

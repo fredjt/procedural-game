@@ -73,18 +73,8 @@ void Player::update(float dt, const InputState& in) {
         airMove(wish, speed, dt);
     }
 
-    // Walk stays on the pad (small margin so the skirt stays visible).
-    const float mx = cfg_.padLengthM * 0.5f + 3.0f;
-    const float mz = cfg_.padWidthM  * 0.5f + 3.0f;
-    const bool clamped =
-        pos_.x < -mx || pos_.x > mx || pos_.z < -mz || pos_.z > mz;
-    if (clamped) {
-        pos_.x = std::clamp(pos_.x, -mx, mx);
-        pos_.z = std::clamp(pos_.z, -mz, mz);
-        pos_.y = hf_.height(pos_.x, pos_.z);
-        if (vel_.y < 0.0f) vel_.y = 0.0f;
-        grounded_ = true;
-    }
+    // No world border: the terrain is analytic and chunks stream around the
+    // camera, so walking never leaves the loaded world.
 }
 
 // One grounded horizontal step. Snap up onto rises within stepUpM, slide

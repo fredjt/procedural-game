@@ -1,9 +1,9 @@
 # Dirt Pad Demo
 
 A deliberately tiny, *Minecraft-alpha-era*-scoped demo with modern rendering:
-a 1024 x 640 m procedural world - mountain ranges, mesas and plains from
+an infinite procedural world - mountain ranges, mesas and plains from
 seeded fields - rendered with **Vulkan** as a grid of chunked, per-chunk-LOD
-heightfield meshes.
+heightfield meshes that stream in wherever you walk.
 
 The focus is the terrain's **physical makeup / geometry** (generation,
 composition, smoothing, shading) so it can be tweaked quickly. Ground is
@@ -50,12 +50,15 @@ exactly like a Minecraft spectator. Fly mode is for inspecting the mesh.
 
 | File | Role |
 |------|------|
-| `src/terrain/terrain_config.h`   | All knobs: pad size, grid resolution, macro relief, noise, colors, lighting, camera |
+| `src/terrain/terrain_config.h`   | All knobs: sampling, grid resolution, macro relief, noise, colors, lighting, camera |
 | `src/terrain/heightfield.*`      | `Heightfield` — the composited elevation function: macro relief (ridged ranges + plateau terraces) + domain-warped noise, all analytically differentiable |
-| `src/terrain/chunked_terrain.*`  | Chunked mesh builder: the pad cut into 32 m chunks, each sampling the analytic heightfield at its own LOD (0.5-4 m spacing) with hysteresis, lazy builds, eviction, frustum culling, crack-free LOD skirts and a watertight world-edge skirt |
+| `src/terrain/chunked_terrain.*`  | Chunked mesh builder: the world cut into 32 m chunks streamed around the camera, each sampling the analytic heightfield at its own LOD (0.5-4 m spacing) with hysteresis, lazy builds, eviction, frustum culling and crack-free LOD skirts |
 | `shaders/terrain.vert/.frag`     | Directional sun + hemisphere ambient + slope-based shading, linear-space lighting, gamma-encoded output, exponential-squared height fog into the sky color |
 
-The world is a grid of 32 m chunks (32 x 20 = 640). Every frame picks a LOD per
+The world is unbounded: there is no pad extent, no world edge. Chunks are
+get-or-created in a rectangle around the camera and swept away beyond it, so
+the terrain loads wherever you walk and teleports leave nothing stale. Every
+frame picks a LOD per
 chunk by distance (with hysteresis so borders don't flip-flop), builds new
 chunks lazily under a per-frame build budget, evicts far ones, frustum-culls,
 and re-uploads only changed chunks to the GPU (a rebuild is a memcpy into a
@@ -83,8 +86,9 @@ Edit `TerrainConfig` and rebuild, e.g.:
   sandy, wet pockets grassy, in between dirt
 - `dirt.*` / `rock.*` / `sand.*` / `grass.*` — per-material albedo knobs.
   Materials are separate entities: `SplatMap::dominant()` keeps the discrete
-  placement truth for gameplay, `albedoAt()` the baked look
-- `padLengthM`, `padWidthM`, `gridSpacingM` — pad size and mesh density
+  placement truth for gameplay, `albedo()` the blended look — both evaluated
+  analytically at any (x, z), there is no baked grid
+- `gridSpacingM` — mesh density; the world itself has no extent
 - `maxChunkBuildsPerFrame` — streaming build budget (nearest first)
 - `sunDir`, `sunColor`, `hemiSky`, `hemiGround`, `fogDensity`, `skyColor`
 - `player.eyeHeightM`, `player.walkSpeedMps`, `player.runSpeedMps`,

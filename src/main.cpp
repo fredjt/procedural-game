@@ -31,11 +31,7 @@ int main() {
 
         demo::PlatformWindow window(cfg);
         demo::HeightField    heightfield(cfg);
-        demo::SplatMap       splat;
-        splat.build(heightfield, cfg,
-                    static_cast<int>(std::lround(cfg.padLengthM / cfg.gridSpacingM)) + 1,
-                    static_cast<int>(std::lround(cfg.padWidthM  / cfg.gridSpacingM)) + 1,
-                    -cfg.padLengthM * 0.5f, -cfg.padWidthM * 0.5f, cfg.gridSpacingM);
+        demo::SplatMap       splat;   // stateless: placement rules, evaluated per query
         demo::ChunkedTerrain chunks;
         demo::Player         player(cfg, heightfield);
         demo::Camera         camera(cfg);
@@ -74,26 +70,29 @@ int main() {
         }
         demo::VulkanContext  vulkan;
 
-        std::printf("pad          : %.0f x %.0f m\n", cfg.padLengthM, cfg.padWidthM);
+        std::printf("world        : unbounded - chunks stream around the camera\n");
         std::printf("grid spacing : %.2f m\n", cfg.gridSpacingM);
-        std::printf("chunking     : %.0f m chunks (%d x %d), LOD spacing %.2f m x2^k at %.0f/%.0f/%.0f m, unload %.0f m\n",
+        std::printf("chunking     : %.0f m chunks, LOD spacing %.2f m x2^k at %.0f/%.0f/%.0f m, unload %.0f m\n",
                     cfg.chunkSizeM,
-                    static_cast<int>(std::ceil(cfg.padLengthM / cfg.chunkSizeM)),
-                    static_cast<int>(std::ceil(cfg.padWidthM  / cfg.chunkSizeM)),
                     cfg.gridSpacingM, cfg.lodDistanceM[0], cfg.lodDistanceM[1],
                     cfg.lodDistanceM[2], cfg.streamUnloadDistM);
         {
-            const auto& dom = splat.dominant();
-            const double total = static_cast<double>(dom.size());
-            auto pct = [&](uint8_t slot) {
-                return 100.0 * static_cast<double>(std::count_if(
-                           dom.begin(), dom.end(),
-                           [slot](uint8_t m) { return m == slot; })) / total;
-            };
+            // Sample the analytic placement rules over the origin region for
+            // the startup readout (the world has no finite map to histogram).
+            double nr = 0, ns = 0, ng = 0, nd = 0;
+            for (float x = -512.0f; x <= 512.0f; x += 8.0f)
+                for (float z = -320.0f; z <= 320.0f; z += 8.0f) {
+                    const uint8_t m = splat.dominant(heightfield, cfg, x, z);
+                    if      (m == demo::MAT_ROCK)  ++nr;
+                    else if (m == demo::MAT_SAND)  ++ns;
+                    else if (m == demo::MAT_GRASS) ++ng;
+                    else                           ++nd;
+                }
+            const double total = nr + ns + ng + nd;
+            const auto pct = [&total](double v) { return 100.0 * v / total; };
             std::printf("materials    : %.1f%% rock, %.1f%% sand, %.1f%% grass, "
                         "%.1f%% dirt (rockSlope=%.2f)\n",
-                        pct(demo::MAT_ROCK), pct(demo::MAT_SAND),
-                        pct(demo::MAT_GRASS), pct(demo::MAT_DIRT), cfg.rockSlope);
+                        pct(nr), pct(ns), pct(ng), pct(nd), cfg.rockSlope);
         }
         std::printf("controls     : W A S D move | Shift run | Space jump | mouse look | "
                     "F walk/fly | in fly: Space/Ctrl up-down | click to grab mouse | Esc release\n");
